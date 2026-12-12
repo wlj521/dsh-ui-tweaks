@@ -21,6 +21,9 @@ import type { Context as ClientContext } from '@deepseek-ai/cordis'
 import type {} from '@deepseek-ai/dsh-api-session-controller/client'
 import type {} from '@deepseek-ai/dsh-client-ui-renderer/client'
 import type {} from '@deepseek-ai/dsh-client-ui-session/client'
+// DSH 0.3.0: the `uiSession.sessionStatus` augmentation moved into the
+// session-status Client plugin (it augments `@deepseek-ai/dsh-client-ui-session/client`).
+import type {} from '@deepseek-ai/dsh-client-ui-session-status/client'
 import type {} from '@deepseek-ai/dsh-client-locale/client'
 // Type-only import activates the dsh-client-ui-settings slot declarations
 // (`settings.section`) and the client-side settings scope contract.
@@ -42,7 +45,7 @@ import type {} from '@deepseek-ai/dsh-client-ui-sidebar-right/client'
 // 0.1.6-alpha.2 — the notification click navigates through it.
 import type {} from '@deepseek-ai/dsh-client-ui-workspace/client'
 import type { PropsRuntime } from '@deepseek-ai/dsh-client-ui-slots'
-import { BranchChipEntry, DiffPanel, DiffTabTitle, GitWarmup, installGitBarStyles, installHeroChip } from './gitbar.tsx'
+import { BranchChipEntry, DiffPanel, DiffTabTitle, GitWarmup, HeroBranchChipEntry, installGitBarStyles } from './gitbar.tsx'
 import { DiffIcon } from './icons.tsx'
 import { ArchiveSection, installArchiveStyles } from './archive.tsx'
 import { SessionDeleteMenuItem, installSessionMenuStyles, SESSION_DELETE_MENU_ID, SESSION_DELETE_MENU_ORDER } from './session-menu.tsx'
@@ -50,7 +53,7 @@ import { McpSection, installMcpStyles } from './mcp.tsx'
 import { SearchSection } from './search.tsx'
 import { PreciseCacheHitEntry } from './cachehit.tsx'
 import { installTaskNotifier, previewAlerts, requestNotifyPermission } from './notifier.ts'
-import { installSettingsNavIcons } from './nav-icons.ts'
+import { NAV_ICON_KEYS, SectionNavIcon } from './nav-icons.tsx'
 import { isDesktopShell } from './shell.ts'
 
 const NS = 'ui-tweaks'
@@ -1787,15 +1790,21 @@ export function apply(ctx: ClientContext): void {
   ctx.effect(installMcpStyles, 'dsh-ui-tweaks: mcp styles')
   ctx.effect(() => ctx.locale.register(NS, { en, zh }), 'dsh-ui-tweaks: locale')
   const t = ctx.locale.bind(NS)
-  // The settings shell paints one hardcoded glyph per section id, so this
-  // plugin's four sections would all show the generic gear; the patch swaps in
-  // per-row glyphs, matching each nav row by the label registered here.
-  ctx.effect(() => installSettingsNavIcons(() => ({
-    'ui-tweaks': t('nav'),
-    archive: t('archiveNav'),
-    mcp: t('mcpNav'),
-    search: t('searchNav'),
-  })), 'dsh-ui-tweaks: settings nav icons')
+  // DSH 0.3.0 gives nav glyphs a real seat (`settings.section.icon`, a list
+  // slot addressed by the section's own id), so each of this plugin's sections
+  // supplies its own artwork instead of the shell's generic gear. Icons are
+  // registered for all four ids unconditionally: an id with no live section row
+  // simply never renders, which keeps this independent of the conditional
+  // section choreography below.
+  ctx.slots.inject('settings.section.icon', () => {
+    const disposers = NAV_ICON_KEYS.map(glyph => ctx.slots.register({
+      name: 'settings.section.icon',
+      id: glyph,
+      order: 10,
+      inject: () => ({ glyph }),
+    }, SectionNavIcon))
+    return () => { for (const dispose of disposers) dispose() }
+  })
 
   const controller = new SettingsClient()
 
@@ -1899,10 +1908,17 @@ export function apply(ctx: ClientContext): void {
     }
   }, 'dsh-ui-tweaks: sidebar tabs')
 
-  // Hero (new-session screen): the session header does not mount there, so a
-  // floating branch chip anchors beside the workspace picker instead — only
-  // when the picked workspace is a git repo.
-  ctx.effect(() => installHeroChip(controller, t), 'dsh-ui-tweaks: hero branch chip')
+  // Hero (new-session screen): the session header does not mount there, so the
+  // branch chip takes that row's own extension seat (`conversation.hero.options`,
+  // right-aligned after the workspace and preset controls) — only when the
+  // picked workspace is a git repo.
+  ctx.slots.inject('conversation.hero.options', () => ctx.slots.register({
+    name: 'conversation.hero.options',
+    id: 'gitbar-hero-branch',
+    order: 10,
+    locale: NS,
+    inject: () => ({ controller }),
+  }, HeroBranchChipEntry))
 
   // Archive manager: a Settings section ("归档") that lists archived sessions
   // and can restore or permanently delete them. Registered only while the

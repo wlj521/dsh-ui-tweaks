@@ -22,9 +22,9 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import { createPortal } from 'react-dom'
-import { createRoot } from 'react-dom/client'
 import type { SessionSnapshot } from '@deepseek-ai/dsh-api-session-controller/client'
 import type { SessionId } from '@deepseek-ai/dsh-session/types'
+import type { PropsRuntime } from '@deepseek-ai/dsh-client-ui-slots'
 import type { SettingsClient } from './index.tsx'
 import { GRAPH_LANE_W, GRAPH_ROW_H, layoutCommitGraph } from './graphlayout.ts'
 import type { GraphRow } from './graphlayout.ts'
@@ -697,8 +697,11 @@ export const GITBAR_CSS = `
   color:var(--dsw-alias-state-business-primary);border-color:color-mix(in srgb,var(--dsw-alias-state-business-primary) 40%,transparent)}
 .gbar-side-half svg{width:15px;height:15px;display:block}
 
-/* hero (new-session) floating chip wrapper */
-.gbar-hero{position:fixed;z-index:110;transform:translateY(-50%);display:inline-flex;align-items:center;gap:6px}
+/* Hero (new-session) row seat: the hero options list slot right-aligns its
+   entries after the workspace and preset controls, so the chip is a plain
+   inline-flex sibling and its popup opens leftward to stay inside the row. */
+.gbar-hero{position:relative;z-index:110}
+.gbar-hero .gbar-pop{left:auto;right:0}
 @media (prefers-reduced-motion:reduce){.gbar-view,.gbar-modal,.gbar-notice,.gbar-pop{animation:none}}
 `
 
@@ -2097,24 +2100,33 @@ export function DiffTabTitle({ sessionId, controller, t }: {
 
 // ---------------------------------------------------------------------------
 // Hero (new-session) branch chip — the session header does not mount on the
-// blank/new-session screen, so the chip floats there instead: anchored just
-// left of the workspace picker (`[class$="_workspace"]`, CSS-module suffix is
-// stable within a pinned build). Git ops resolve via the workspace title
-// (`ws` target); if there is no repo, nothing renders.
+// blank/new-session screen, so the chip rides that row's own extension seat:
+// `conversation.hero.options`, a root-scoped list slot the Conversation renders
+// right-aligned in the hero row after the workspace and preset controls.
+//
+// Everything it needs arrives as props: the slot's standard share carries the
+// Session id and the Workspace snapshot, so the git target resolves from data
+// rather than by scraping the workspace chip out of the DOM, and the chip is an
+// ordinary flex sibling instead of a body-mounted React root pinned to a
+// measured rectangle. Git ops still resolve through the workspace title (`ws`
+// target); when that workspace is not a repository the chip renders nothing.
 // ---------------------------------------------------------------------------
 
-const HERO_ANCHOR_SELECTOR = '[class$="_workspace"]'
-
-function HeroBranchChip({ t, right, top }: {
+/** Slot props: the hero row's standard share + the injected settings store + locale. */
+export type HeroBranchChipProps = PropsRuntime<'conversation.hero.options'> & {
+  /** Injected: the ui-tweaks settings store (reads `gitBarEnabled`). */
+  controller: SettingsClient
+  /** Locale-bound translator for the GitBar labels. */
   t: Translate
-  right: number
-  top: number
-}) {
-  const wsName = useMemo(
-    () => document.querySelector<HTMLElement>(HERO_ANCHOR_SELECTOR)?.textContent?.trim() ?? '',
-    [],
-  )
-  const [snapshot, refresh] = useGitStatus(true, { ws: wsName })
+}
+
+export function HeroBranchChipEntry({ sessionId, controller, t, useWorkspaces }: HeroBranchChipProps) {
+  const settingsState = useSyncExternalStore(controller.subscribe, controller.getSnapshot, controller.getSnapshot)
+  const enabled = settingsState.value?.gitBarEnabled ?? true
+  // The hero row is the New Session surface, so the Session is blank and the
+  // only usable target is the Workspace it will run in.
+  const wsName = useWorkspaces(state => state.items.find(workspace => workspace.sessionIds.includes(sessionId))?.title ?? '')
+  const [snapshot, refresh] = useGitStatus(enabled, { ws: wsName })
   const [branchOpen, setBranchOpen] = useState(false)
   const [branches, setBranches] = useState<GitBranches | null>(null)
   const [confirmDelete, setConfirmDelete] = useState<string | null>(null)
@@ -2245,7 +2257,7 @@ function HeroBranchChip({ t, right, top }: {
   const dirty = !snapshot.clean
 
   return (
-    <div className="gbar-hero" style={{ top, right }}>
+    <span className="gbar gbar-hero">
       <span className="gbar-bwrap">
         <button
           type="button"
@@ -2367,54 +2379,6 @@ function HeroBranchChip({ t, right, top }: {
         </div>,
         document.body,
       ) : null}
-    </div>
+    </span>
   )
-}
-
-/**
- * Mount the hero floating chip: watch for the workspace picker appearing
- * (hero mounts/unmounts as sessions open and close), keep a fixed-position
- * React root anchored just left of it, and re-render on settings changes.
- */
-export function installHeroChip(controller: SettingsClient, t: Translate): () => void {
-  const host = document.createElement('div')
-  host.dataset.plugin = 'dsh-ui-tweaks-gitbar-hero'
-  document.body.appendChild(host)
-  const root = createRoot(host)
-  let rect: { right: number; top: number } | null = null
-
-  const render = (): void => {
-    const enabled = controller.getSnapshot().value?.gitBarEnabled ?? true
-    root.render(rect === null || !enabled
-      ? null
-      : <HeroBranchChip t={t} right={rect.right} top={rect.top} />)
-  }
-  const measure = (): void => {
-    const el = document.querySelector<HTMLElement>(HERO_ANCHOR_SELECTOR)
-    rect = el === null
-      ? null
-      : (() => {
-          const box = el.getBoundingClientRect()
-          return { right: Math.max(0, Math.round(window.innerWidth - box.left + 8)), top: Math.round(box.top + box.height / 2) }
-        })()
-    render()
-  }
-  let raf = 0
-  const observer = new MutationObserver(() => {
-    cancelAnimationFrame(raf)
-    raf = requestAnimationFrame(measure)
-  })
-  observer.observe(document.body, { childList: true, subtree: true })
-  window.addEventListener('resize', measure)
-  const unsubscribe = controller.subscribe(render)
-  measure()
-
-  return () => {
-    observer.disconnect()
-    cancelAnimationFrame(raf)
-    window.removeEventListener('resize', measure)
-    unsubscribe()
-    root.render(null)
-    host.remove()
-  }
 }

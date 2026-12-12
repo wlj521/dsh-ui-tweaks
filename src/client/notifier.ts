@@ -42,7 +42,9 @@
  */
 
 import type { ISessions } from '@deepseek-ai/dsh-api-session-controller/client'
-import type { SessionStatusSnapshot } from '@deepseek-ai/dsh-client-ui-session/client'
+// DSH 0.3.0: `SessionStatusSnapshot` (and the `uiSession.sessionStatus`
+// augmentation) live in the session-status Client plugin.
+import type { SessionStatusSnapshot } from '@deepseek-ai/dsh-client-ui-session-status/client'
 import type { SessionId } from '@deepseek-ai/dsh-session/types'
 
 /** Client-side view of the host `dshTurnOutcome` fold (see src/turn-outcome.ts). */

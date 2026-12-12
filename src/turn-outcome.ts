@@ -54,10 +54,9 @@ declare module '@deepseek-ai/dsh-session-projection/types' {
     /** Outcome of the session's most recent agent turn; null before the first one ends. */
     dshTurnOutcome: TurnOutcomeValue | null
   }
-  interface SessionProjectionStateMap {
-    /** Host fold state for the turn-outcome key (same shape as the wire value). */
-    dshTurnOutcome: TurnOutcomeValue | null
-  }
+  // DSH 0.3.0 moved registered Session state out of this module into
+  // `@deepseek-ai/dsh-session-data`'s `SessionStateMap`, so a
+  // `SessionProjectionStateMap` member here no longer exists or merges.
 }
 
 /** Registration-ready unit type with the client-visible `wire` block narrowed in. */

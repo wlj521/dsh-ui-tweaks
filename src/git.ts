@@ -410,8 +410,13 @@ export class GitBackend {
    */
   resolveWorkspaceCwd(name: string | undefined): string | undefined {
     if (name === undefined || name === '') return undefined
-    const workspaces = this.ctx.get('workspaces') as { list?: () => Array<{ path: string; title?: string }> } | undefined
-    const list = workspaces?.list?.() ?? []
+    // The Host service is `workspaceRegistry` (the browser-side one is named
+    // `workspaces`, which a Host plugin can never resolve); its entities expose
+    // `path` / `title` getters. Same seam `ArchiveBackend` reads.
+    const registry = this.ctx.get('workspaceRegistry') as {
+      list?: () => Array<{ path: string; title?: string }>
+    } | undefined
+    const list = registry?.list?.() ?? []
     const byTitle = list.find(w => w.title === name)
     const byBase = list.find(w => w.path.endsWith(`${sep}${name}`))
     const cwd = byTitle?.path ?? byBase?.path

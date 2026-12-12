@@ -190,7 +190,18 @@ export class ArchiveBackend {
       await agent.whenIdle()
     }
 
-    // 1. Remove the durable session log (its parent directory) from disk.
+    // 1. Drop the (idle) session from the in-memory SessionStore FIRST, so the
+    //    store can no longer append to (or flush into) the log we are about to
+    //    delete — DSH 0.3.0 routes every write through `SessionData`, and a
+    //    detach after the unlink could recreate the file. The entry detach
+    //    fires `session/disposed`, which the host relays as
+    //    `host/session-removed` and the browser forgets the session. The
+    //    agent's own lifecycle stays registered until process end — it is
+    //    idle, unreachable, and cleared by the next restart.
+    const sessions = this.ctx.get('sessions') as unknown as { store?: Map<string, { detach?(): void }> } | undefined
+    sessions?.store?.get(sessionId)?.detach?.()
+
+    // 2. Remove the durable session log (its parent directory) from disk.
     const persistence = this.ctx.get('sessionPersistence') as unknown as PersistenceLike | undefined
     if (persistence?.findLog !== undefined) {
       const found = await persistence.findLog(sessionId)
@@ -200,7 +211,7 @@ export class ArchiveBackend {
       if (logPath !== undefined) await rm(dirname(logPath), { recursive: true, force: true })
     }
 
-    // 2. Detach from every workspace's accounting (public entity API), then
+    // 3. Detach from every workspace's accounting (public entity API), then
     //    remove from the archive set, then forget it in the registry's
     //    in-memory header index so membership checks drop it without restart.
     const registry = this.registry()
@@ -213,18 +224,9 @@ export class ArchiveBackend {
       registry.sessionPaths?.delete(sessionId)
     }
 
-    // 3. Best-effort: drop the session's projection-cache checkpoint.
+    // 4. Best-effort: drop the session's projection-cache checkpoint.
     const table = this.storageDomain()?.get('session_projcache')?.table?.('sessions')
     if (table?.delete !== undefined) await table.delete(sessionId)
-
-    // 4. Drop the (idle) session from the in-memory SessionStore so it
-    //    vanishes from the live list immediately: the store's entry detach
-    //    fires `session/disposed`, which the host relays as
-    //    `host/session-removed` and the browser forgets the session. The
-    //    agent's own lifecycle stays registered until process end — it is
-    //    idle, unreachable, and cleared by the next restart.
-    const sessions = this.ctx.get('sessions') as unknown as { store?: Map<string, { detach?(): void }> } | undefined
-    sessions?.store?.get(sessionId)?.detach?.()
   }
 
   /** Permanently delete every archived session (live ones are skipped). */
