@@ -32,6 +32,14 @@ export interface UITweaksConfig {
    */
   particleColor?: ParticleColor
   /**
+   * Custom glow colour for the "Soft glow" skin, as `#rrggbb` (a `#rgb`
+   * shorthand is accepted and expanded). When non-empty it overrides
+   * `particleColor`'s preset accent; empty means "use the preset". Any value
+   * that is not a hex colour is ignored, so a hand-edited settings document can
+   * never inject CSS through this field.
+   */
+  glowColorCustom?: string
+  /**
    * Strength of the "Soft glow" skin's ambient background wash: `off` paints the
    * flat paper only, `subtle` keeps a barely visible tint, `soft` is the fuller
    * wash. Only meaningful while `themeStyle` is `'particles'`. Defaults to
@@ -139,6 +147,27 @@ export const PARTICLE_COLOR_OPTIONS = ['mint', 'electric', 'violet', 'sky', 'amb
 /** The Soft glow skin defaults to a neutral, clean mint glow. */
 export const DEFAULT_PARTICLE_COLOR: ParticleColor = 'mint'
 
+/** The Soft glow skin starts on the preset accent; a custom colour is opt-in. */
+export const DEFAULT_GLOW_COLOR_CUSTOM = ''
+
+/**
+ * Normalize a user-supplied colour to lowercase `#rrggbb`.
+ * @param value - the stored field value (any type; hand-edited documents are untrusted).
+ * @returns the normalized colour, or `undefined` when it is not a hex colour.
+ */
+export function normalizeHexColor(value: unknown): string | undefined {
+  if (typeof value !== 'string') return undefined
+  const text = value.trim().toLowerCase()
+  const short = /^#?([0-9a-f])([0-9a-f])([0-9a-f])$/u.exec(text)
+  if (short !== null) {
+    const [, r, g, b] = short
+    if (r !== undefined && g !== undefined && b !== undefined) return `#${r}${r}${g}${g}${b}${b}`
+  }
+  const long = /^#?([0-9a-f]{6})$/u.exec(text)
+  if (long !== null && long[1] !== undefined) return `#${long[1]}`
+  return undefined
+}
+
 /**
  * Ambient wash strengths offered by the Soft glow skin. The wash is painted on
  * the conversation scrollport, so a stronger field is the first thing that
@@ -191,6 +220,7 @@ export const DEFAULT_NOTIFY_SOUND = false
 export const Config = z.object({
   themeStyle: z.union(['default', 'particles'] as const).default(DEFAULT_THEME_STYLE).volatile(),
   particleColor: z.union(PARTICLE_COLOR_OPTIONS).default(DEFAULT_PARTICLE_COLOR).volatile(),
+  glowColorCustom: z.string().default(DEFAULT_GLOW_COLOR_CUSTOM).volatile(),
   glowStrength: z.union(GLOW_STRENGTH_OPTIONS).default(DEFAULT_GLOW_STRENGTH).volatile(),
   searchEnabled: z.boolean().default(DEFAULT_SEARCH_ENABLED).volatile(),
   searchEngine: z.union(['bing', 'ddg', 'exa', 'tavily', 'keenable', 'perplexity', 'deepseek'] as const).default(DEFAULT_SEARCH_ENGINE).volatile(),
@@ -215,6 +245,8 @@ export interface ResolvedUITweaksConfig {
   themeStyle: ThemeStyle
   /** Glow colour of the Soft glow skin's accent halos. */
   particleColor: ParticleColor
+  /** Custom glow colour (`#rrggbb`) overriding `particleColor`; empty when unused. */
+  glowColorCustom: string
   /** Strength of the Soft glow skin's ambient background wash. */
   glowStrength: GlowStrength
   /** Whether the web-search feature (Settings page + provider takeover) is on. */
@@ -253,6 +285,7 @@ export interface ResolvedUITweaksConfig {
 export function resolveConfig(config: UITweaksConfig = {}): ResolvedUITweaksConfig {
   const themeStyle = config.themeStyle ?? DEFAULT_THEME_STYLE
   const particleColor = config.particleColor ?? DEFAULT_PARTICLE_COLOR
+  const glowColorCustom = normalizeHexColor(config.glowColorCustom) ?? DEFAULT_GLOW_COLOR_CUSTOM
   const glowStrength = config.glowStrength ?? DEFAULT_GLOW_STRENGTH
   const searchEnabled = config.searchEnabled ?? DEFAULT_SEARCH_ENABLED
   const searchEngine = config.searchEngine ?? DEFAULT_SEARCH_ENGINE
@@ -269,6 +302,6 @@ export function resolveConfig(config: UITweaksConfig = {}): ResolvedUITweaksConf
   const notifyTitleFlash = config.notifyTitleFlash ?? DEFAULT_NOTIFY_TITLE_FLASH
   const notifySystemNotification = config.notifySystemNotification ?? DEFAULT_NOTIFY_SYSTEM_NOTIFICATION
   const notifySound = config.notifySound ?? DEFAULT_NOTIFY_SOUND
-  const resolved: ResolvedUITweaksConfig = { themeStyle, particleColor, glowStrength, searchEnabled, searchEngine, bingMarket, gitBarEnabled, archiveManagerEnabled, mcpManagerEnabled, initCommandEnabled, preciseCacheHitEnabled, notificationsEnabled, notifyOnlyWhenHidden, notifyOnComplete, notifyOnInteraction, notifyTitleFlash, notifySystemNotification, notifySound }
+  const resolved: ResolvedUITweaksConfig = { themeStyle, particleColor, glowColorCustom, glowStrength, searchEnabled, searchEngine, bingMarket, gitBarEnabled, archiveManagerEnabled, mcpManagerEnabled, initCommandEnabled, preciseCacheHitEnabled, notificationsEnabled, notifyOnlyWhenHidden, notifyOnComplete, notifyOnInteraction, notifyTitleFlash, notifySystemNotification, notifySound }
   return resolved
 }

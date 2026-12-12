@@ -12,6 +12,8 @@
  */
 
 import { useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react'
+import type { RefObject } from 'react'
+import type { CSSProperties } from 'react'
 import { createPortal } from 'react-dom'
 import type { Context as ClientContext } from '@deepseek-ai/cordis'
 // Type-only imports activate the client-service Context declarations this
@@ -94,6 +96,26 @@ function isParticleColor(x: unknown): x is ParticleColorValue {
   return typeof x === 'string' && (PARTICLE_COLORS as readonly string[]).includes(x)
 }
 
+/**
+ * Normalize a user-typed colour to lowercase `#rrggbb`.
+ * Mirrors `normalizeHexColor` in `src/config.ts` — the client bundle cannot
+ * import the server module, so the two copies must stay in step.
+ * @param value - the raw stored or typed value.
+ * @returns the normalized colour, or `undefined` when it is not a hex colour.
+ */
+function normalizeHexColor(value: unknown): string | undefined {
+  if (typeof value !== 'string') return undefined
+  const text = value.trim().toLowerCase()
+  const short = /^#?([0-9a-f])([0-9a-f])([0-9a-f])$/u.exec(text)
+  if (short !== null) {
+    const [, r, g, b] = short
+    if (r !== undefined && g !== undefined && b !== undefined) return `#${r}${r}${g}${g}${b}${b}`
+  }
+  const long = /^#?([0-9a-f]{6})$/u.exec(text)
+  if (long !== null && long[1] !== undefined) return `#${long[1]}`
+  return undefined
+}
+
 /** Representative swatch hex per colour (the vivid value, legible on a light panel). */
 const PARTICLE_SWATCH: Record<ParticleColorValue, string> = {
   mint: '#2dd4bf',
@@ -130,6 +152,8 @@ interface TweaksValue {
   themeStyle?: ThemeStyleValue
   /** Glow colour of the Soft glow skin. Keep in sync with src/config.ts. */
   particleColor?: ParticleColorValue
+  /** Custom glow colour (`#rrggbb`) overriding `particleColor`. Keep in sync with src/config.ts. */
+  glowColorCustom?: string
   /** Strength of the Soft glow skin's ambient wash. Keep in sync with src/config.ts. */
   glowStrength?: GlowStrengthValue
   /** Preferred web-search engine (bing | ddg | exa | tavily | keenable | perplexity | deepseek). */
@@ -167,6 +191,8 @@ interface TweaksValue {
 interface ResolvedTweaks {
   themeStyle: ThemeStyleValue
   particleColor: ParticleColorValue
+  /** Custom glow colour (`#rrggbb`) overriding `particleColor`; empty when unused. */
+  glowColorCustom: string
   glowStrength: GlowStrengthValue
   searchEngine: string
   bingMarket: string
@@ -205,7 +231,7 @@ const en = {
   themeDefault: 'Default',
   themeParticles: 'Soft glow',
   particleColor: 'Glow colour',
-  particleColorHint: 'Glow colour of the accent halos and highlights. Only applies to the Soft glow skin.',
+  particleColorHint: 'Glow colour of the accent halos and highlights — pick a preset swatch, or open the colour wheel and choose any colour. Only applies to the Soft glow skin.',
   colorMint: 'Mint',
   colorElectric: 'Electric blue',
   colorViolet: 'Violet',
@@ -214,6 +240,12 @@ const en = {
   colorCoral: 'Coral',
   colorRose: 'Rose',
   colorSilver: 'Silver',
+  colorCustom: 'Custom colour',
+  colorCustomPlaceholder: '#rrggbb',
+  colorCustomReset: 'Back to preset',
+  colorCustomMore: 'More colours…',
+  colorApply: 'Apply',
+  colorCancel: 'Cancel',
   glowStrength: 'Glow strength',
   glowStrengthHint: 'How strong the ambient tint behind the messages is. Subtle keeps it barely visible; Off leaves plain paper (the accent still colours links, code, tables and list markers). Only applies to the Soft glow skin.',
   glowOff: 'Off',
@@ -465,7 +497,7 @@ const zh: Record<LocaleKey, string> = {
   themeDefault: '默认',
   themeParticles: '柔光',
   particleColor: '光晕颜色',
-  particleColorHint: '光晕与强调色的发光色，仅对「柔光」生效。',
+  particleColorHint: '光晕与强调色的发光色——可直接点预设色块，也可以打开取色盘任意选色。仅对「柔光」生效。',
   colorMint: '薄荷青',
   colorElectric: '电光蓝',
   colorViolet: '紫罗兰',
@@ -474,6 +506,12 @@ const zh: Record<LocaleKey, string> = {
   colorCoral: '珊瑚橙',
   colorRose: '玫瑰',
   colorSilver: '月光银',
+  colorCustom: '自定义颜色',
+  colorCustomPlaceholder: '#rrggbb',
+  colorCustomReset: '用回预设',
+  colorCustomMore: '更多颜色…',
+  colorApply: '应用',
+  colorCancel: '取消',
   glowStrength: '光晕强度',
   glowStrengthHint: '消息区背景那层薄雾的强度。「极淡」几乎看不出来；选「关」只留纯纸色背景，强调色仍会用在链接、代码、表格和列表标记上。仅对「柔光」生效。',
   glowOff: '关',
@@ -727,6 +765,7 @@ function resolveValue(value: TweaksValue | undefined): ResolvedTweaks {
     // the stock look rather than half-applying a skin.
     themeStyle: value?.themeStyle === 'particles' ? 'particles' : 'default',
     particleColor: isParticleColor(value?.particleColor) ? value.particleColor : DEFAULT_PARTICLE_COLOR,
+    glowColorCustom: normalizeHexColor(value?.glowColorCustom) ?? '',
     glowStrength: isGlowStrength(value?.glowStrength) ? value.glowStrength : DEFAULT_GLOW_STRENGTH,
     searchEngine: value?.searchEngine ?? 'bing',
     bingMarket: value?.bingMarket ?? 'zh-CN',
@@ -1017,9 +1056,18 @@ const PARTICLE_ACCENTS: Record<ParticleColorValue, { light: string; dark: string
  * Soft glow skin, accent glow included. Appended after PARTICLES_CSS so it
  * wins on the same sentinel scope; every derived `--dut-accent-*` variable is
  * computed from this value at use time.
+ *
+ * A custom colour replaces the preset pair outright: the picked value is the
+ * dark-scheme accent as-is (it is already the vivid form), and the light-scheme
+ * accent deepens it toward ink so links and markers stay legible on the white
+ * paper. `color-mix` is already the basis of every derived token here, so the
+ * nested mix costs nothing extra.
  */
-function buildParticleColorCss(color: ParticleColorValue): string {
-  const pair = PARTICLE_ACCENTS[color] ?? PARTICLE_ACCENTS.mint
+function buildParticleColorCss(color: ParticleColorValue, customHex: string): string {
+  const custom = normalizeHexColor(customHex)
+  const pair = custom === undefined
+    ? (PARTICLE_ACCENTS[color] ?? PARTICLE_ACCENTS.mint)
+    : { light: `color-mix(in srgb, ${custom} 76%, #0b1016)`, dark: custom }
   return `body:not(#dsh-ui-tweaks-theme-scope){--dut-accent:${pair.light}}\nbody:not(#dsh-ui-tweaks-theme-scope)[data-ds-dark-theme]{--dut-accent:${pair.dark}}`
 }
 
@@ -1053,21 +1101,33 @@ body:not(#dsh-ui-tweaks-theme-scope)[data-ds-dark-theme] [data-conversation-scro
 }`
 }
 
-function buildRuntimeCss(value: ResolvedTweaks): string {
-  const rules: string[] = []
-  if (value.themeStyle === 'particles') {
-    // Base palette + component accents, then the chosen particle colour's
-    // light/dark accent override (appended last so it wins on the same scope),
-    // then the strength-selected ambient wash.
-    rules.push(PARTICLES_CSS)
-    rules.push(buildParticleColorCss(value.particleColor))
-    rules.push(buildGlowWashCss(value.glowStrength))
-  }
-  return rules.join('\n')
+/** Stylesheet id carrying the bulk of the skin: palette, component rules, wash. */
+const RUNTIME_STYLE_ID = 'dsh-ui-tweaks-runtime'
+
+/** Stylesheet id carrying nothing but the `--dut-accent` overrides. */
+const ACCENT_STYLE_ID = 'dsh-ui-tweaks-accent'
+
+/**
+ * The bulk stylesheet: everything that does not depend on the chosen colour.
+ * Kept apart from the accent overrides so recolouring never re-parses it.
+ */
+function buildSkinCss(value: ResolvedTweaks): string {
+  if (value.themeStyle !== 'particles') return ''
+  return [PARTICLES_CSS, buildGlowWashCss(value.glowStrength)].join('\n')
 }
 
-function runtimeStyleElement(): HTMLStyleElement {
-  const id = 'dsh-ui-tweaks-runtime'
+/** The accent stylesheet: the two overrides the colour picker rewrites. */
+function buildAccentCss(value: ResolvedTweaks): string {
+  if (value.themeStyle !== 'particles') return ''
+  return buildParticleColorCss(value.particleColor, value.glowColorCustom)
+}
+
+/**
+ * Get (or create) one runtime stylesheet by id.
+ * @param id - the `data-plugin-css` id to address.
+ * @returns the stylesheet element, created on first use.
+ */
+function runtimeStyleElement(id: string): HTMLStyleElement {
   let style = document.querySelector<HTMLStyleElement>(`style[data-plugin-css="${id}"]`)
   if (style === null) {
     style = document.createElement('style')
@@ -1110,18 +1170,71 @@ const BASE_CSS = `
 .dut-hint:hover,.dut-hint:focus-visible{color:var(--dsw-alias-state-business-primary);border-color:var(--dsw-alias-state-business-primary)}
 .dut-hint-pop{position:fixed;z-index:9999;width:max-content;max-width:300px;padding:8px 10px;border-radius:8px;border:1px solid var(--dsw-alias-border-l1);background:var(--dsw-alias-bg-layer-1);color:var(--dsw-alias-label-primary);font-size:11.5px;line-height:1.5;box-shadow:0 4px 16px rgba(0,0,0,.14);pointer-events:none}
 .dut-controls{display:flex;align-items:center;gap:8px}
+/* The glow-colour field is deliberately two rows: label on its own line, then a
+   full-width control row. The reset action keeps its slot even while no custom
+   colour is set (visibility, not display), so switching between a preset and a
+   custom colour never changes the row's width and never reflows the swatches. */
+.dut-field-colors .dut-field-top{flex-direction:column;align-items:flex-start;gap:8px}
+.dut-controls-slot{visibility:hidden;pointer-events:none}
 .dut-seg{display:inline-flex;padding:3px;gap:3px;border:1px solid var(--dsw-alias-border-l1);border-radius:10px;background:var(--dsw-alias-bg-layer-2)}
-.dut-seg button{border:none;border-radius:7px;padding:5px 12px;background:transparent;color:var(--dsw-alias-label-secondary);font:inherit;font-size:12.5px;cursor:pointer;transition:background .15s ease,color .15s ease}
+.dut-seg button{border:none;border-radius:7px;padding:5px 12px;background:transparent;color:var(--dsw-alias-label-secondary);font:inherit;font-size:12.5px;cursor:pointer;transition:background .15s ease,color .15s ease,transform .1s ease}
+/* Press feedback outranks the round trip: the button dips on mousedown, so a
+   switch reads as taken even before the value comes back. */
+.dut-seg button:active:not(:disabled){transform:scale(.96)}
 .dut-seg button:hover:not(:disabled){color:var(--dsw-alias-label-primary)}
 .dut-seg button.dut-seg-active{background:color-mix(in srgb,var(--dsw-alias-state-business-primary) 12%,transparent);color:var(--dsw-alias-state-business-primary);font-weight:600;box-shadow:none}
 .dut-seg button.dut-seg-active:hover:not(:disabled){color:var(--dsw-alias-state-business-primary)}
 .dut-seg button:disabled{opacity:.45;cursor:default}
 .dut-swatches{display:inline-flex;gap:8px;flex-wrap:wrap;align-items:center}
-.dut-sw{width:26px;height:26px;box-sizing:border-box;border-radius:50%;border:1px solid var(--dsw-alias-border-l2);padding:3px;background:transparent;cursor:pointer;display:grid;place-items:center;transition:box-shadow .15s ease,border-color .15s ease}
-.dut-sw>span{display:block;width:100%;height:100%;border-radius:50%}
+.dut-sw{width:26px;height:26px;box-sizing:border-box;border-radius:50%;border:1px solid var(--dsw-alias-border-l2);padding:3px;background:transparent;cursor:pointer;display:grid;place-items:center;transition:box-shadow .15s ease,border-color .15s ease,transform .1s ease}
+.dut-sw:active:not(:disabled){transform:scale(.94)}
+.dut-sw>span{position:relative;display:block;width:100%;height:100%;border-radius:50%}
 .dut-sw:hover:not(:disabled){border-color:var(--dsw-alias-label-tertiary)}
-.dut-sw.active{box-shadow:0 0 0 2px var(--dsw-alias-state-business-primary);border-color:transparent}
+/* Selected chip: a frame in the swatch's own colour (drawn inline, see
+   swatchFrame) plus a white tick inside the dot. The rule below is only the
+   fallback outline for a chip whose colour the caller could not resolve. */
+.dut-sw.active{border-color:var(--dsw-alias-label-secondary)}
+/* The tick is drawn with two borders rotated 45° rather than a text glyph: it
+   stays crisp at any zoom, needs no font, and keeps the bundle free of escapes. */
+.dut-sw.active>span::after{content:'';position:absolute;left:50%;top:50%;box-sizing:border-box;width:4px;height:7.5px;border:1.6px solid #fff;border-top:none;border-left:none;transform:translate(-50%,-58%) rotate(45deg);filter:drop-shadow(0 1px 1px rgba(0,0,0,.35))}
 .dut-sw:disabled{opacity:.45;cursor:default}
+/* Custom glow colour: a native wheel next to the presets, plus a hex box for
+   an exact value. The wheel renders as a plain round swatch (its own chrome is
+   stripped) so the row reads as one set of colours. */
+.dut-swatches-sep{width:1px;height:18px;margin:0 2px;background:var(--dsw-alias-border-l1)}
+/* The colour-wheel trigger: a conic rainbow until a custom colour is chosen,
+   then the chosen colour itself, so the row always shows what is applied. */
+.dut-sw-wheel>span{transition:background .15s ease}
+/* The open wheel already shows its own frame once a custom colour is applied,
+   so the "editing" outline is only for the rainbow state. */
+.dut-sw-wheel.open:not(.active){outline:1px solid var(--dsw-alias-state-business-primary);outline-offset:1px}
+.dut-hex{box-sizing:border-box;width:86px;height:26px;padding:0 8px;border:1px solid var(--dsw-alias-border-l1);border-radius:9px;background:var(--dsw-alias-bg-layer-2);color:inherit;font:inherit;font-size:12px;font-variant-numeric:tabular-nums}
+.dut-hex:focus{outline:none;border-color:var(--dsw-alias-state-business-primary)}
+.dut-hex.invalid{border-color:var(--dsw-alias-state-error-primary)}
+.dut-hex:disabled{opacity:.45}
+.dut-sw-clear{border:none;border-radius:7px;padding:4px 8px;background:transparent;color:var(--dsw-alias-label-secondary);font:inherit;font-size:11.5px;cursor:pointer;transition:background .15s ease,color .15s ease}
+.dut-sw-clear:hover:not(:disabled){background:var(--dsw-alias-interactive-bg-hover);color:var(--dsw-alias-label-primary)}
+.dut-sw-clear:disabled{opacity:.45;cursor:default}
+/* Colour wheel popover: body-portalled so the Settings panel's own scrolling
+   cannot clip it, and laid out as one 12-column ramp so a colour is picked by
+   eye rather than typed. */
+.dut-wheel{position:fixed;z-index:9999;display:grid;gap:10px;padding:12px;border:1px solid var(--dsw-alias-border-l2);border-radius:14px;background:var(--dsw-alias-bg-layer-1);box-shadow:0 18px 46px rgba(0,0,0,.22);animation:dut-fadein .12s ease}
+.dut-wheel-grid{display:grid;grid-template-columns:repeat(12,16px);gap:5px}
+.dut-wheel-chip{width:16px;height:16px;padding:0;border:1px solid rgba(0,0,0,.14);border-radius:4px;cursor:pointer;transition:transform .1s ease,box-shadow .15s ease}
+.dut-wheel-chip:hover{transform:scale(1.25)}
+.dut-wheel-chip.active{box-shadow:0 0 0 2px var(--dsw-alias-bg-layer-1),0 0 0 3px color-mix(in srgb,var(--dsw-alias-label-primary) 55%,transparent)}
+.dut-wheel-foot{display:flex;align-items:center;gap:8px;padding-top:8px;border-top:1px solid var(--dsw-alias-border-l1);font-size:11.5px;color:var(--dsw-alias-label-tertiary)}
+.dut-wheel-dot{flex:none;width:14px;height:14px;border-radius:50%;border:1px solid var(--dsw-alias-border-l2);background:transparent}
+.dut-wheel-hex{font-variant-numeric:tabular-nums;color:var(--dsw-alias-label-secondary)}
+.dut-wheel-actions{display:flex;gap:6px;margin-left:auto}
+.dut-wheel-btn{border:none;border-radius:8px;padding:5px 12px;background:transparent;color:var(--dsw-alias-label-secondary);font:inherit;font-size:11.5px;cursor:pointer;transition:background .15s ease,color .15s ease}
+.dut-wheel-btn:hover:not(:disabled){background:var(--dsw-alias-interactive-bg-hover);color:var(--dsw-alias-label-primary)}
+.dut-wheel-btn.dut-wheel-apply{background:color-mix(in srgb,var(--dsw-alias-state-business-primary) 14%,transparent);color:var(--dsw-alias-state-business-primary);font-weight:600}
+.dut-wheel-btn.dut-wheel-apply:hover:not(:disabled){background:color-mix(in srgb,var(--dsw-alias-state-business-primary) 22%,transparent);color:var(--dsw-alias-state-business-primary)}
+.dut-wheel-btn:disabled{opacity:.45;cursor:default}
+.dut-wheel-native{appearance:none;-webkit-appearance:none;box-sizing:border-box;width:20px;height:20px;padding:0;border:1px solid var(--dsw-alias-border-l2);border-radius:50%;background:transparent;cursor:pointer}
+.dut-wheel-native::-webkit-color-swatch-wrapper{padding:0}
+.dut-wheel-native::-webkit-color-swatch{border:none;border-radius:50%}
 .dut-text-input{height:28px;width:110px;padding:0 10px;border:1px solid var(--dsw-alias-border-l1);border-radius:9px;background:var(--dsw-alias-bg-layer-2);color:inherit;font:inherit;font-size:12.5px}
 .dut-text-input:focus-visible{outline:2px solid var(--dsw-alias-state-business-primary);outline-offset:1px}
 .dut-text-input:disabled{opacity:.45}
@@ -1224,6 +1337,13 @@ export class SettingsClient {
   private state: SettingsState = { status: 'loading', writable: false, value: undefined, revision: undefined }
   private listeners = new Set<() => void>()
   private operations: Promise<unknown> = Promise.resolve()
+  /**
+   * Field values already shown locally but not yet confirmed by the server. An
+   * authoritative snapshot is overlaid with these before it is published, so a
+   * slow reply — or an older reply landing after a newer click — can never make
+   * the panel jump back to a value the user already left.
+   */
+  private pending = new Map<string, unknown>()
 
   subscribe = (listener: () => void): (() => void) => {
     this.listeners.add(listener)
@@ -1238,12 +1358,42 @@ export class SettingsClient {
   }
 
   private accept(snapshot: UITweaksSnapshot): void {
+    let value = snapshot.value
+    if (this.pending.size > 0) {
+      const merged: Record<string, unknown> = { ...value }
+      for (const [field, pendingValue] of this.pending) merged[field] = pendingValue
+      value = merged as unknown as TweaksValue
+    }
     this.publish({
       status: 'ready',
       writable: snapshot.writable,
-      value: snapshot.value,
+      value,
       revision: snapshot.revision,
     })
+  }
+
+  /**
+   * Publish a field value locally before the server confirms it. Everything
+   * fed by this store — the panel itself, the runtime skin stylesheet, the
+   * conditional Settings sections, the GitBar — reacts on click instead of
+   * after a round trip.
+   * @param field - the settings field being written.
+   * @param value - the value shown (and later sent) for that field.
+   */
+  private applyOptimistic(field: string, value: unknown): void {
+    this.pending.set(field, value)
+    const current = this.state.value
+    if (current === undefined) return
+    this.publish({ ...this.state, value: { ...current, [field]: value } as unknown as TweaksValue })
+  }
+
+  /** Re-read the authoritative snapshot after a write was rejected. */
+  private async resync(): Promise<void> {
+    try {
+      this.accept(await this.fetchSnapshot())
+    } catch {
+      // Keep the last known state; the next interaction retries on its own.
+    }
   }
 
   /** Serialize one round trip behind every earlier one. */
@@ -1293,11 +1443,28 @@ export class SettingsClient {
   }
 
   async set(field: string, value: unknown): Promise<void> {
-    await this.enqueue(() => this.write(revision => ({ action: 'set', field, value, expectedRevision: revision })))
+    this.applyOptimistic(field, value)
+    try {
+      await this.enqueue(async () => {
+        // A newer click on the same field already superseded this value: skip
+        // the round trip, so flipping a switch back and forth costs one write
+        // instead of one per click — and cannot resurrect the stale value.
+        if (this.pending.get(field) !== value) return
+        await this.write(revision => ({ action: 'set', field, value, expectedRevision: revision }))
+      })
+      if (this.pending.get(field) === value) this.pending.delete(field)
+    } catch (error) {
+      this.pending.delete(field)
+      // Show what the server actually holds, so a rejected write never leaves a
+      // value on screen that was not saved.
+      await this.enqueue(() => this.resync())
+      throw error
+    }
   }
 
   async unset(field: string): Promise<void> {
     await this.enqueue(() => this.write(revision => ({ action: 'unset', field, expectedRevision: revision })))
+    this.pending.delete(field)
   }
 }
 
@@ -1347,6 +1514,166 @@ function Hint({ text }: { text: string }) {
   )
 }
 
+// ---------------------------------------------------------------------------
+// Colour wheel for the custom glow colour.
+//
+// A curated twelve-hue / five-tone ramp rendered as a clickable grid in a
+// body-portalled popover (the Settings panel clips its own overflow, so the
+// wheel has to escape it). The native colour input stays available as "more
+// colours…" for anything outside the ramp, and the row's hex box covers exact
+// values.
+// ---------------------------------------------------------------------------
+
+/** Vertical axis of the ramp: saturation and lightness per tone row. */
+const PALETTE_TONES: ReadonlyArray<{ s: number; l: number }> = [
+  { s: 74, l: 56 }, // vivid
+  { s: 64, l: 40 }, // deep
+  { s: 80, l: 70 }, // soft
+  { s: 62, l: 84 }, // pale
+  { s: 20, l: 58 }, // muted
+]
+
+/** Horizontal axis of the ramp: twelve evenly spaced hues. */
+const PALETTE_HUES: readonly number[] = [0, 30, 60, 90, 120, 150, 180, 210, 240, 270, 300, 330]
+
+/**
+ * Convert an HSL triple to `#rrggbb`, the only colour form this plugin stores.
+ * @param h - hue in degrees.
+ * @param s - saturation percentage.
+ * @param l - lightness percentage.
+ * @returns the lowercase hex colour.
+ */
+function hslToHex(h: number, s: number, l: number): string {
+  const sat = s / 100
+  const light = l / 100
+  const a = sat * Math.min(light, 1 - light)
+  const channel = (n: number): string => {
+    const k = (n + h / 30) % 12
+    const value = light - a * Math.max(-1, Math.min(k - 3, 9 - k, 1))
+    return Math.round(value * 255).toString(16).padStart(2, '0')
+  }
+  return `#${channel(0)}${channel(8)}${channel(4)}`
+}
+
+/** The ramp, row-major: five tone rows of twelve hues. */
+const PALETTE_COLORS: readonly string[] = PALETTE_TONES.flatMap(
+  tone => PALETTE_HUES.map(hue => hslToHex(hue, tone.s, tone.l)),
+)
+
+/**
+ * Frame for the selected glow swatch: its own 1px border plus a flush 1.5px ring
+ * of the same colour, which reads as one ~2.5px frame. Both are mixed with the UI
+ * ink so pale swatches (silver on white) still show an edge and saturated ones
+ * stay a deeper tint of themselves. A flush ring rather than a wider border keeps
+ * the inner dot the same size as the unselected chips, so the row stays even.
+ * @param hex - the swatch colour the frame is drawn in.
+ * @returns the inline style for the selected chip.
+ */
+function swatchFrame(hex: string): CSSProperties {
+  const edge = `color-mix(in srgb, ${hex} 55%, var(--dsw-alias-label-primary))`
+  return { borderColor: edge, boxShadow: `0 0 0 1.5px ${edge}` }
+}
+
+/**
+ * The colour-wheel popover. Fixed-position and portalled to `<body>` so the
+ * Settings panel's own scrolling can never clip it; it flips above the anchor
+ * when there is no room below, and closes on outside click or Escape.
+ * @param props - the anchor button, the current custom colour, the pick and
+ * close callbacks, and the translator.
+ * @returns the portalled wheel.
+ */
+function GlowColorWheel({ anchorRef, current, onApply, onClose, t }: {
+  anchorRef: RefObject<HTMLButtonElement | null>
+  current: string
+  onApply: (value: string) => void
+  onClose: () => void
+  t: Translate
+}) {
+  const ref = useRef<HTMLDivElement>(null)
+  const [pos, setPos] = useState<{ top: number; left: number }>({ top: -9999, left: -9999 })
+  /**
+   * Pending pick. Nothing is written while the wheel is open: sweeping across
+   * the grid only repaints this popover, so trying colours costs no round trip
+   * and no restyle of the conversation. "Apply" commits the draft once.
+   */
+  const [draft, setDraft] = useState(current)
+
+  useLayoutEffect(() => {
+    const anchor = anchorRef.current?.getBoundingClientRect()
+    const box = ref.current
+    if (anchor === undefined || box === null) return
+    const left = Math.min(Math.max(8, anchor.left), Math.max(8, window.innerWidth - box.offsetWidth - 8))
+    const below = anchor.bottom + 8
+    const top = below + box.offsetHeight > window.innerHeight - 8
+      ? Math.max(8, anchor.top - box.offsetHeight - 8)
+      : below
+    setPos({ top, left })
+  }, [anchorRef])
+
+  useEffect(() => {
+    const onDown = (event: MouseEvent): void => {
+      const node = event.target as Node | null
+      if (node === null) return
+      if (ref.current?.contains(node) || anchorRef.current?.contains(node)) return
+      onClose()
+    }
+    const onKey = (event: KeyboardEvent): void => {
+      if (event.key === 'Escape') onClose()
+    }
+    document.addEventListener('mousedown', onDown)
+    document.addEventListener('keydown', onKey)
+    return () => {
+      document.removeEventListener('mousedown', onDown)
+      document.removeEventListener('keydown', onKey)
+    }
+  }, [anchorRef, onClose])
+
+  return createPortal(
+    <div ref={ref} className="dut-wheel" style={{ top: pos.top, left: pos.left }} role="dialog" aria-label={t('colorCustom')}>
+      <div className="dut-wheel-grid">
+        {PALETTE_COLORS.map(color => (
+          <button
+            key={color}
+            type="button"
+            className={'dut-wheel-chip' + (draft === color ? ' active' : '')}
+            style={{ background: color }}
+            title={color}
+            aria-label={color}
+            aria-pressed={draft === color}
+            onClick={() => { setDraft(color) }}
+          />
+        ))}
+      </div>
+      <div className="dut-wheel-foot">
+        <span
+          className="dut-wheel-dot"
+          style={draft === '' ? undefined : { background: draft }}
+          aria-hidden
+        />
+        <span className="dut-wheel-hex">{draft === '' ? t('colorCustomPlaceholder') : draft}</span>
+        <input
+          type="color"
+          className="dut-wheel-native"
+          value={draft === '' ? '#808080' : draft}
+          aria-label={t('colorCustomMore')}
+          title={t('colorCustomMore')}
+          onChange={event => { setDraft(event.target.value) }}
+        />
+        <div className="dut-wheel-actions">
+          <button type="button" className="dut-wheel-btn" onClick={onClose}>{t('colorCancel')}</button>
+          <button
+            type="button"
+            className="dut-wheel-btn dut-wheel-apply"
+            disabled={draft === ''}
+            onClick={() => { onApply(draft) }}
+          >{t('colorApply')}</button>
+        </div>
+      </div>
+    </div>,
+    document.body,
+  )
+}
+
 type SettingsSectionProps = PropsRuntime<'settings.section'> & {
   controller: SettingsClient
   t: Translate
@@ -1357,6 +1684,11 @@ function SettingsSection({ controller, t }: SettingsSectionProps) {
   const resolved = resolveValue(state.value)
   const writable = state.writable
   const [status, setStatus] = useState<LocaleKey | undefined>(undefined)
+  /** Hex text being typed in the custom-colour box; `null` mirrors the store. */
+  const [hexDraft, setHexDraft] = useState<string | null>(null)
+  /** Whether the colour wheel is open. */
+  const [wheelOpen, setWheelOpen] = useState(false)
+  const wheelAnchor = useRef<HTMLButtonElement>(null)
 
   useEffect(() => { if (state.status === 'loading' && state.value === undefined) void controller.load() }, [controller, state.status, state.value])
   useEffect(() => {
@@ -1405,8 +1737,33 @@ function SettingsSection({ controller, t }: SettingsSectionProps) {
     void controller.set('themeStyle', value).then(() => { setStatus('applied') }).catch(() => { setStatus('unavailable') })
   }
 
+  /**
+   * Picking a preset also drops a custom override: both writes are issued in the
+   * same tick, so their optimistic publishes land in one render and the swatch
+   * row never shows "custom still wins" for a frame.
+   */
   const setParticleColor = (value: ParticleColorValue): void => {
+    if (resolved.glowColorCustom !== '') void controller.set('glowColorCustom', '').catch(() => { /* reported below */ })
+    setHexDraft(null)
     void controller.set('particleColor', value).then(() => { setStatus('applied') }).catch(() => { setStatus('unavailable') })
+  }
+
+  /** Commit a custom glow colour (`#rrggbb`, or '' to go back to the preset). */
+  const setCustomGlowColor = (value: string): void => {
+    const normalized = normalizeHexColor(value) ?? ''
+    setHexDraft(null)
+    void controller.set('glowColorCustom', normalized).then(() => { setStatus('applied') }).catch(() => { setStatus('unavailable') })
+  }
+
+  /**
+   * Commit whatever the hex box holds. An empty box clears the override; an
+   * unparseable draft is kept (and flagged) so it can be fixed in place.
+   */
+  const commitHex = (): void => {
+    if (hexDraft === null) return
+    if (hexDraft.trim() === '') { setCustomGlowColor(''); return }
+    if (normalizeHexColor(hexDraft) === undefined) return
+    setCustomGlowColor(hexDraft)
   }
 
   const setGlowStrength = (value: GlowStrengthValue): void => {
@@ -1482,23 +1839,79 @@ function SettingsSection({ controller, t }: SettingsSectionProps) {
         </div>
         {resolved.themeStyle === 'particles' ? (
           <>
-            <div className="dut-field">
+            <div className="dut-field dut-field-colors">
               <div className="dut-field-top">
                 <span className="dut-label">{t('particleColor')}<Hint text={t('particleColorHint')} /></span>
                 <div className="dut-controls">
                   <div className="dut-swatches">
-                    {PARTICLE_COLORS.map(color => (
-                      <button
-                        key={color}
-                        type="button"
-                        className={'dut-sw' + (resolved.particleColor === color ? ' active' : '')}
-                        disabled={!writable}
-                        title={t(PARTICLE_LABEL[color])}
-                        aria-label={t(PARTICLE_LABEL[color])}
-                        aria-pressed={resolved.particleColor === color}
-                        onClick={() => { setParticleColor(color) }}
-                      ><span style={{ background: PARTICLE_SWATCH[color] }} /></button>
-                    ))}
+                    {PARTICLE_COLORS.map(color => {
+                      const isActive = resolved.glowColorCustom === '' && resolved.particleColor === color
+                      return (
+                        <button
+                          key={color}
+                          type="button"
+                          className={'dut-sw' + (isActive ? ' active' : '')}
+                          style={isActive ? swatchFrame(PARTICLE_SWATCH[color]) : undefined}
+                          disabled={!writable}
+                          title={t(PARTICLE_LABEL[color])}
+                          aria-label={t(PARTICLE_LABEL[color])}
+                          aria-pressed={isActive}
+                          onClick={() => { setParticleColor(color) }}
+                        ><span style={{ background: PARTICLE_SWATCH[color] }} /></button>
+                      )
+                    })}
+                    <span className="dut-swatches-sep" aria-hidden />
+                    {/* Colour wheel: the trigger doubles as the current custom
+                        colour's preview, so the row shows what is applied. */}
+                    <button
+                      type="button"
+                      ref={wheelAnchor}
+                      className={'dut-sw dut-sw-wheel'
+                        + (resolved.glowColorCustom !== '' ? ' active' : '')
+                        + (wheelOpen ? ' open' : '')}
+                      style={resolved.glowColorCustom === '' ? undefined : swatchFrame(resolved.glowColorCustom)}
+                      disabled={!writable}
+                      title={t('colorCustom')}
+                      aria-label={t('colorCustom')}
+                      aria-expanded={wheelOpen}
+                      onClick={() => { setWheelOpen(open => !open) }}
+                    ><span style={resolved.glowColorCustom === ''
+                      ? { background: 'conic-gradient(#f87171,#fbbf24,#34d399,#38bdf8,#a78bfa,#f472b6,#f87171)' }
+                      : { background: resolved.glowColorCustom }} /></button>
+                    <input
+                      type="text"
+                      className={'dut-hex' + (hexDraft !== null && hexDraft.trim() !== '' && normalizeHexColor(hexDraft) === undefined ? ' invalid' : '')}
+                      value={hexDraft ?? resolved.glowColorCustom}
+                      placeholder={t('colorCustomPlaceholder')}
+                      disabled={!writable}
+                      spellCheck={false}
+                      aria-label={t('colorCustom')}
+                      onChange={event => { setHexDraft(event.target.value) }}
+                      onBlur={commitHex}
+                      onKeyDown={event => {
+                        if (event.key === 'Enter') event.currentTarget.blur()
+                        else if (event.key === 'Escape') setHexDraft(null)
+                      }}
+                    />
+                    {/* Always mounted so the row keeps a constant width: it only
+                        becomes visible once a custom colour is in play. */}
+                    <button
+                      type="button"
+                      className={'dut-sw-clear' + (resolved.glowColorCustom === '' ? ' dut-controls-slot' : '')}
+                      disabled={!writable}
+                      tabIndex={resolved.glowColorCustom === '' ? -1 : 0}
+                      aria-hidden={resolved.glowColorCustom === ''}
+                      onClick={() => { setCustomGlowColor('') }}
+                    >{t('colorCustomReset')}</button>
+                    {wheelOpen ? (
+                      <GlowColorWheel
+                        anchorRef={wheelAnchor}
+                        current={resolved.glowColorCustom}
+                        onApply={value => { setCustomGlowColor(value); setWheelOpen(false) }}
+                        onClose={() => { setWheelOpen(false) }}
+                        t={t}
+                      />
+                    ) : null}
                   </div>
                 </div>
               </div>
@@ -1809,10 +2222,35 @@ export function apply(ctx: ClientContext): void {
   const controller = new SettingsClient()
 
   ctx.effect(() => {
+    // Every settings write republishes the whole snapshot, but only the three
+    // skin fields change the stylesheet, and they change different halves of it.
+    // Replacing a stylesheet's `textContent` re-parses its rule set and forces a
+    // full style recalculation, so the skin is split in two:
+    //
+    //   - `RUNTIME_STYLE_ID`  the bulk (palette + component rules + wash), rewritten
+    //     only when the skin or the wash strength changes;
+    //   - `ACCENT_STYLE_ID`   the two `--dut-accent` overrides (~200 bytes),
+    //     rewritten on every colour change and created after the bulk sheet so it
+    //     keeps winning the cascade.
+    //
+    // Picking a colour therefore never re-parses the large sheet; each half is
+    // additionally gated on its emitted text, so unrelated switches cost nothing
+    // but the React render.
+    let emittedSkin = ''
+    let emittedAccent = ''
     const applyCss = (): void => {
       const state = controller.getSnapshot()
-      if (state.status === 'ready') {
-        runtimeStyleElement().textContent = buildRuntimeCss(resolveValue(state.value))
+      if (state.status !== 'ready') return
+      const value = resolveValue(state.value)
+      const skin = buildSkinCss(value)
+      if (skin !== emittedSkin) {
+        emittedSkin = skin
+        runtimeStyleElement(RUNTIME_STYLE_ID).textContent = skin
+      }
+      const accent = buildAccentCss(value)
+      if (accent !== emittedAccent) {
+        emittedAccent = accent
+        runtimeStyleElement(ACCENT_STYLE_ID).textContent = accent
       }
     }
     applyCss()

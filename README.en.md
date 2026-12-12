@@ -2,7 +2,7 @@
 
 **English** | [中文](https://github.com/wlj521/dsh-ui-tweaks/blob/main/README.md)
 
-> **Version**: **v0.26.0**, requires **DSH v0.3.0-alpha.1** (`engines.dsh: ^0.3.0-alpha.1`). Since 0.26.0 the plugin no longer supports DSH 0.2.x — upgrade the host, or stay on 0.25.x for an older installation.
+> **Version**: **v0.27.0**, requires **DSH v0.3.0-alpha.1** (`engines.dsh: ^0.3.0-alpha.1`). Since 0.26.0 the plugin no longer supports DSH 0.2.x — upgrade the host, or stay on 0.25.x for an older installation.
 
 A [DeepSeek Harness](https://deepseek-harness.github.io/deepseek-harness/) (DSH) plugin that live-tunes the conversation UI from the Settings panel: **theme skins** (default / Soft glow with 8 colours), **GitBar** (branch chip in the session header plus a code-diff tab in the right sidebar), a **two-decimal cache-hit figure**, and four independently toggleable modules — **Archive manager**, **MCP manager**, **Web search**, **Task alerts** — plus the **`/init`** slash command.
 
@@ -16,7 +16,7 @@ Every change applies **live** — no page reload needed.
 
 - **Theme** — two options, always switchable back:
   - `Default` keeps DSH's stock look untouched and injects nothing.
-  - **Soft glow** is a static skin: a neutral light/dark palette plus soft accent glows radiating from the top and bottom edges toward the middle, **no animation**, so it costs nothing at runtime. Its glow colour is selectable among **mint / electric blue / violet / sky / amber / coral / rose / silver** (default mint); inline code, code blocks, table headers, links and list markers all follow that accent.
+  - **Soft glow** is a static skin: a neutral light/dark palette plus soft accent glows radiating from the top and bottom edges toward the middle, **no animation**, so it costs nothing at runtime. Its glow colour is selectable among **mint / electric blue / violet / sky / amber / coral / rose / silver** (default mint), or chosen freely from a **colour wheel** / typed as `#rrggbb` (picking a preset clears the override; "Back to preset" restores it); inline code, code blocks, table headers, links and list markers all follow that accent.
   - The skin covers the app frame and the plugin's own settings pages, while the host's settings dialog keeps DSH's stock palette; switching honours the system "reduce motion" preference.
 - **Two-decimal cache hit** (off by default) — DSH's stats line shows the cache-hit share as a bare integer ("Cache hit 96%"). When enabled, the figure is rewritten to two decimals ("Cache hit 96.35%") and computed from the raw token buckets — cache reads ÷ billed input (uncached input + cache reads + cache writes) — the same source as the stock number, just unrounded. A full hit shows 100.00%; with no billed input the group is absent anyway. Turning it off restores the stock figure.
 
@@ -109,8 +109,8 @@ npx -y @deepseek-ai/dsh plugin --profile desktop add github:wlj521/dsh-ui-tweaks
 The package spec after `add` is forwarded to pnpm verbatim, so versions can be pinned — `@version` for the npm package, `#tag` for the GitHub source:
 
 ```bash
-npx -y @deepseek-ai/dsh plugin --profile desktop add dsh-ui-tweaks@0.26.0                    # pin the npm version
-npx -y @deepseek-ai/dsh plugin --profile desktop add github:wlj521/dsh-ui-tweaks#v0.26.0     # pin a git tag
+npx -y @deepseek-ai/dsh plugin --profile desktop add dsh-ui-tweaks@0.27.0                    # pin the npm version
+npx -y @deepseek-ai/dsh plugin --profile desktop add github:wlj521/dsh-ui-tweaks#v0.27.0     # pin a git tag
 ```
 
 ### Path three: a local directory (picked in the desktop app, no CLI)
