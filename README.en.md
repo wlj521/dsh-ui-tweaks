@@ -2,7 +2,7 @@
 
 **English** | [中文](https://github.com/wlj521/dsh-ui-tweaks/blob/main/README.md)
 
-> **Dependency**: targets **DSH v0.3.0-alpha.1** (`engines.dsh: ^0.3.0-alpha.1`).
+> **Version**: **v0.26.0**, requires **DSH v0.3.0-alpha.1** (`engines.dsh: ^0.3.0-alpha.1`). Since 0.26.0 the plugin no longer supports DSH 0.2.x — upgrade the host, or stay on 0.25.x for an older installation.
 
 A [DeepSeek Harness](https://deepseek-harness.github.io/deepseek-harness/) (DSH) plugin that live-tunes the conversation UI from the Settings panel: **theme skins** (default / Soft glow with 8 colours), **GitBar** (branch chip in the session header plus a code-diff tab in the right sidebar), a **two-decimal cache-hit figure**, and four independently toggleable modules — **Archive manager**, **MCP manager**, **Web search**, **Task alerts** — plus the **`/init`** slash command.
 
@@ -109,8 +109,8 @@ npx -y @deepseek-ai/dsh plugin --profile desktop add github:wlj521/dsh-ui-tweaks
 The package spec after `add` is forwarded to pnpm verbatim, so versions can be pinned — `@version` for the npm package, `#tag` for the GitHub source:
 
 ```bash
-npx -y @deepseek-ai/dsh plugin --profile desktop add dsh-ui-tweaks@0.23.0                    # pin the npm version
-npx -y @deepseek-ai/dsh plugin --profile desktop add github:wlj521/dsh-ui-tweaks#v0.23.0     # pin a git tag
+npx -y @deepseek-ai/dsh plugin --profile desktop add dsh-ui-tweaks@0.26.0                    # pin the npm version
+npx -y @deepseek-ai/dsh plugin --profile desktop add github:wlj521/dsh-ui-tweaks#v0.26.0     # pin a git tag
 ```
 
 ### Path three: a local directory (picked in the desktop app, no CLI)
