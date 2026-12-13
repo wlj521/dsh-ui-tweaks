@@ -2,7 +2,7 @@
 
 [English](https://github.com/wlj521/dsh-ui-tweaks/blob/main/README.en.md) | **中文**
 
-> **版本**：当前 **v0.27.0**，要求 **DSH v0.3.0-alpha.1**（`engines.dsh: ^0.3.0-alpha.1`）。0.26.0 起不再兼容 DSH 0.2.x——请配套升级宿主；还留在 0.2.x 的环境请继续用 0.25.x。
+> **版本**：当前 **v0.28.0**，要求 **DSH v0.3.0-alpha.1**（`engines.dsh: ^0.3.0-alpha.1`）。0.26.0 起不再兼容 DSH 0.2.x——请配套升级宿主；还留在 0.2.x 的环境请继续用 0.25.x。
 
 [DeepSeek Harness](https://deepseek-harness.github.io/deepseek-harness/)（DSH）插件：在设置面板里实时调整对话界面——**主题皮肤**（默认 / 柔光 · 8 色可选）、**GitBar**（会话头部的分支胶囊 + 右侧边栏里的代码差异标签页）、**缓存命中率两位小数**，以及四个可开关的独立模块：**归档管理**、**MCP 管理**、**网络搜索**、**任务提醒**，外加 **`/init` 斜杠命令**。
 
@@ -111,8 +111,8 @@ npx -y @deepseek-ai/dsh plugin --profile desktop add github:wlj521/dsh-ui-tweaks
 `add` 后面的包说明会**原样转发给 pnpm**，因此可以指定版本——npm 包用 `@版本号`，GitHub 源码用 `#tag`：
 
 ```bash
-npx -y @deepseek-ai/dsh plugin --profile desktop add dsh-ui-tweaks@0.27.0                    # 锁定 npm 版本
-npx -y @deepseek-ai/dsh plugin --profile desktop add github:wlj521/dsh-ui-tweaks#v0.27.0     # 锁定 git tag
+npx -y @deepseek-ai/dsh plugin --profile desktop add dsh-ui-tweaks@0.28.0                    # 锁定 npm 版本
+npx -y @deepseek-ai/dsh plugin --profile desktop add github:wlj521/dsh-ui-tweaks#v0.28.0     # 锁定 git tag
 ```
 
 ### 方式三：本地目录（在桌面端点选，无需命令行）
