@@ -2,7 +2,7 @@
 
 [English](https://github.com/wlj521/dsh-ui-tweaks/blob/main/README.en.md) | **中文**
 
-> **版本**：当前 **v0.28.0**，要求 **DSH v0.3.0-alpha.1**（`engines.dsh: ^0.3.0-alpha.1`）。0.26.0 起不再兼容 DSH 0.2.x——请配套升级宿主；还留在 0.2.x 的环境请继续用 0.25.x。
+> **版本**：当前 **v0.28.0**，要求 **DSH v0.3.0-rc.1**（`engines.dsh: ^0.3.0-rc.1`）。0.26.0 起不再兼容 DSH 0.2.x——请配套升级宿主；还留在 0.2.x 的环境请继续用 0.25.x。
 
 [DeepSeek Harness](https://deepseek-harness.github.io/deepseek-harness/)（DSH）插件：在设置面板里实时调整对话界面——**主题皮肤**（默认 / 柔光 · 8 色可选）、**GitBar**（会话头部的分支胶囊 + 右侧边栏里的代码差异标签页）、**缓存命中率两位小数**，以及四个可开关的独立模块：**归档管理**、**MCP 管理**、**网络搜索**、**任务提醒**，外加 **`/init` 斜杠命令**。
 
