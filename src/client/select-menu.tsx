@@ -67,7 +67,7 @@ export const SELECT_MENU_CSS = `
 .dut-select-menu-item:hover,.dut-select-menu-item:focus-visible{background:var(--dsw-alias-interactive-bg-hover);outline:none}
 .dut-select-menu-label{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .dut-select-menu-check{flex:none;display:inline-flex;width:14px;height:14px;color:var(--dsw-alias-label-primary);visibility:hidden}
-.dut-select-menu-item[aria-selected="true"] .dut-select-menu-check{visibility:visible}
+.dut-select-menu-item[aria-checked="true"] .dut-select-menu-check{visibility:visible}
 `
 
 let stylesInstalled = false
@@ -101,7 +101,6 @@ export interface SelectMenuProps {
 }
 
 export function SelectMenu({ value, entries, disabled = false, ariaLabel, fill = false, onChange }: SelectMenuProps) {
-  installSelectMenuStyles()
   const [open, setOpen] = useState(false)
   const [box, setBox] = useState<{ top: number; left: number; width: number | undefined } | null>(null)
   const triggerRef = useRef<HTMLButtonElement>(null)
@@ -154,7 +153,7 @@ export function SelectMenu({ value, entries, disabled = false, ariaLabel, fill =
     if (!open || box === null) return
     const menu = menuRef.current
     if (menu === null) return
-    const selected = menu.querySelector<HTMLButtonElement>('.dut-select-menu-item[aria-selected="true"]')
+    const selected = menu.querySelector<HTMLButtonElement>('.dut-select-menu-item[aria-checked="true"]')
       ?? menu.querySelector<HTMLButtonElement>('.dut-select-menu-item')
     selected?.focus()
   }, [open, box])
@@ -218,8 +217,8 @@ export function SelectMenu({ value, entries, disabled = false, ariaLabel, fill =
             <button
               key={entry.value}
               type="button"
-              role="menuitem"
-              aria-selected={entry.value === value}
+              role="menuitemradio"
+              aria-checked={entry.value === value}
               className="dut-select-menu-item"
               onClick={() => { commit(entry.value) }}
             >

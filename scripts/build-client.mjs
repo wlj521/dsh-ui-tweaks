@@ -23,6 +23,8 @@ const compiledFiles = (await readdir(compiledRoot))
 
 const lines = []
 let outputLine = 0
+/** How many CSS template constants the regex below actually matched. */
+let cssConstantsMinified = 0
 function push(chunk) {
   if (lines.length > 0) outputLine += 1
   lines.push(chunk)
@@ -40,6 +42,7 @@ async function minifyCssConstants(source) {
   const chunks = []
   let last = 0
   for (const match of source.matchAll(pattern)) {
+    cssConstantsMinified += 1
     const css = match[2]
     const newlineCount = (css.match(/\n/gu) ?? []).length
     const minified = (await transform(css, { loader: 'css', minify: true })).code.trim()
@@ -71,6 +74,12 @@ for (const filename of compiledFiles) {
   })
   push(source)
   push('};')
+}
+// The CSS minifier addresses tsc's compiled emit shape (`exports.X_CSS = \`…\``).
+// If a TypeScript upgrade changes that shape the regex silently stops
+// matching and the bundle grows by ~30 KB. Fail loudly instead.
+if (cssConstantsMinified === 0) {
+  throw new Error('client build: no CSS template constants matched — tsc emit shape changed?')
 }
 for (const line of [
   'function __resolve(from, request) {',
@@ -106,19 +115,20 @@ if (dev) {
     charset: 'utf8',
     legalComments: 'none',
     sourcefile: 'client.js',
-    sourcemap: 'external',
-    sourcesContent: false,
     logLevel: 'warning',
   })
   const code = result.code.replace(/\n?\/\/# sourceMappingURL=.*$/u, '')
-  const map = result.map !== undefined && Buffer.byteLength(result.map) <= PER_FILE_LIMIT ? result.map : undefined
-  if (map === undefined) {
-    await rm(`${outputPath}.map`, { force: true })
-    await writeFile(outputPath, `${code}\n`)
-  } else {
-    await writeFile(`${outputPath}.map`, map)
-    await writeFile(outputPath, `${code}\n//# sourceMappingURL=client.js.map\n`)
+  const bytes = Buffer.byteLength(code) + 1
+  // DSH STORE rejects any runtime file above this size. The build used to
+  // succeed regardless and the failure only surfaced at upload time.
+  if (bytes > PER_FILE_LIMIT) {
+    throw new Error(`client bundle is ${bytes} B, over the ${PER_FILE_LIMIT} B DSH STORE per-file limit`)
   }
-  console.log(`client bundle: ${Buffer.byteLength(code)} bytes minified (limit ${PER_FILE_LIMIT}), map ${map === undefined ? 'dropped' : `${Buffer.byteLength(map)} bytes`}`)
+  // No production sourcemap: `sources: ["client.js"]` pointed at the minified
+  // bundle itself (the assembled intermediate is not shipped), so it was
+  // unusable in DevTools and just 158 KB of dead weight. Remove a stale one.
+  await rm(`${outputPath}.map`, { force: true })
+  await writeFile(outputPath, `${code}\n`)
+  console.log(`client bundle: ${bytes} bytes minified (limit ${PER_FILE_LIMIT})`)
 }
 await rm(compiledRoot, { recursive: true, force: true })

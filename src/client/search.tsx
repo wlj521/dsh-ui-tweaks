@@ -13,10 +13,12 @@
 
 import { useEffect, useMemo, useState, useSyncExternalStore } from 'react'
 import type { SettingsClient } from './index.tsx'
+import { requestJson } from './transport.ts'
+import { ToastView, useToast } from './toast.tsx'
 import { SelectMenu, type SelectMenuEntry } from './select-menu.tsx'
 
 /** Route matching the host half (src/search-web.ts). */
-const SEARCH_ROUTE = '/_dsh/ui-tweaks/search'
+export const SEARCH_ROUTE = '/_dsh/ui-tweaks/search'
 
 type SearchLabelKey =
   | 'searchTitle' | 'searchIntro' | 'searchEngine' | 'searchEngineHint'
@@ -30,9 +32,6 @@ type SearchLabelKey =
 
 type Translate = (key: SearchLabelKey) => string
 
-interface ApiSuccess<T> { ok: true; value: T }
-interface ApiFailure { ok: false; error: { code: string; message: string } }
-
 type EngineKey = 'exa' | 'tavily' | 'keenable' | 'perplexity' | 'deepseek'
 
 interface SearchKeysSnapshot {
@@ -40,19 +39,13 @@ interface SearchKeysSnapshot {
   keys: Record<EngineKey, boolean>
 }
 
-async function searchRequest<T>(init?: RequestInit): Promise<T> {
-  const response = await fetch(SEARCH_ROUTE, { credentials: 'same-origin', ...init })
-  let body: ApiSuccess<T> | ApiFailure | undefined
-  try {
-    body = await response.json() as ApiSuccess<T> | ApiFailure
-  } catch {
-    body = undefined
-  }
-  if (!response.ok || body === undefined || !body.ok) {
-    const failure = body as ApiFailure | undefined
-    throw new Error(failure?.error?.message ?? `UI Tweaks search request failed with HTTP ${response.status}`)
-  }
-  return body.value
+/**
+ * The `sync-patch` action rewrites the profile patch and hot-reloads this
+ * plugin; every other action is idempotent (key write/clear, reveal, test), so
+ * riding out the restart window is safe for the whole route.
+ */
+function searchRequest<T>(init?: RequestInit): Promise<T> {
+  return requestJson<T>(SEARCH_ROUTE, init, { retryOnRestart: true })
 }
 
 /** Copy text from the page; Electron and older browsers may lack Clipboard API. */
@@ -79,10 +72,10 @@ async function copyText(text: string): Promise<void> {
 export const SEARCH_CSS = `
 .dut-search{display:grid;gap:14px;width:100%;max-width:820px;padding:4px 2px 36px}
 .dut-search-shell{overflow:hidden}
-.dut-search-head{display:flex;align-items:flex-start;gap:16px;padding:20px 20px 16px;border-bottom:1px solid var(--dsw-alias-border-l1)}
+.dut-search-head{display:flex;align-items:center;gap:14px;padding:18px 20px 16px;border-bottom:1px solid var(--dsw-alias-border-l1)}
 .dut-search-heading{display:grid;gap:6px;flex:1;min-width:0}
 .dut-search-titleline{display:flex;align-items:center;gap:8px;min-width:0;flex-wrap:wrap}
-.dut-search-head h2{margin:0;font-size:17px;line-height:1.3;font-weight:650;letter-spacing:-.015em;color:var(--dsw-alias-label-primary)}
+.dut-search-head h2{margin:0;font-size:18px;line-height:1.3;font-weight:650;letter-spacing:-.015em;color:var(--dsw-alias-label-primary)}
 .dut-search-desc{margin:0;font-size:12px;line-height:1.55;color:var(--dsw-alias-label-tertiary)}
 .dut-search-count{display:inline-flex;align-items:center;height:22px;padding:0 9px;border-radius:999px;font-size:11px;white-space:nowrap;color:var(--dsw-alias-label-secondary);background:var(--dsw-alias-bg-layer-1);border:1px solid var(--dsw-alias-border-l1)}
 .dut-search-test{display:inline-flex;align-items:center;justify-content:center;flex:none;height:30px;padding:0 13px;border-radius:8px;border:1px solid var(--dsw-alias-border-l1);background:transparent;color:var(--dsw-alias-label-secondary);font:inherit;font-size:11.5px;cursor:pointer;transition:background .15s ease,color .15s ease,border-color .15s ease}
@@ -99,22 +92,21 @@ export const SEARCH_CSS = `
 .dut-search-banner{margin:12px 16px 0;padding:8px 12px;border-radius:10px;font-size:12px;line-height:1.5}
 .dut-search-banner-ok{background:color-mix(in srgb,var(--dsw-alias-state-success-primary) 12%,transparent);color:var(--dsw-alias-state-success-primary)}
 .dut-search-banner-err{background:color-mix(in srgb,var(--dsw-alias-state-error-primary) 10%,transparent);color:var(--dsw-alias-state-error-primary)}
-.dut-search-keys{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px;padding:14px 16px 18px}
-.dut-search-keycard{display:grid;gap:10px;padding:12px 13px;border:1px solid var(--dsw-alias-border-l1);border-radius:12px;background:var(--dsw-alias-bg-layer-1)}
+/* One key per row: revealing a key grows its card, and a two-column grid
+   stretched the neighbouring card to match (visible misalignment). */
+.dut-search-keys{display:grid;grid-template-columns:1fr;gap:10px;padding:14px 16px 18px}
+.dut-search-keycard{display:flex;align-items:center;gap:10px;padding:9px 12px;border:1px solid var(--dsw-alias-border-l1);border-radius:12px;background:var(--dsw-alias-bg-layer-1)}
 .dut-search-keycard[data-configured=yes]{border-color:color-mix(in srgb,var(--dsw-alias-state-success-primary) 24%,var(--dsw-alias-border-l1))}
-.dut-search-keycard-head{display:flex;align-items:center;gap:6px;flex-wrap:wrap;min-width:0}
-.dut-search-keycopy{margin-left:auto;height:24px;padding:0 8px;font-size:11px;border-color:var(--dsw-alias-border-l1)}
+.dut-search-keycard-head{display:flex;align-items:center;gap:6px;flex-wrap:nowrap;flex:none;min-width:0}
+.dut-search-keycopy{height:24px;padding:0 8px;font-size:11px;border-color:var(--dsw-alias-border-l1)}
 .dut-search-keyname{font-size:13px;font-weight:650;color:var(--dsw-alias-label-primary);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:180px}
 .dut-search-badge{flex:none;font-size:10.5px;line-height:1;padding:4px 8px;border-radius:999px;background:var(--dsw-alias-bg-layer-2);border:1px solid var(--dsw-alias-border-l1);color:var(--dsw-alias-label-secondary)}
 .dut-search-badge.dut-search-ok{background:color-mix(in srgb,var(--dsw-alias-state-success-primary) 12%,transparent);border-color:transparent;color:var(--dsw-alias-state-success-primary)}
 .dut-search-badge.dut-search-key{background:color-mix(in srgb,var(--dsw-alias-state-warn-primary) 14%,transparent);border-color:transparent;color:var(--dsw-alias-state-warn-label)}
 .dut-search-badge.dut-search-req{background:color-mix(in srgb,var(--dsw-alias-state-error-primary) 12%,transparent);border-color:transparent;color:var(--dsw-alias-state-error-primary)}
-.dut-search-keycard-body{display:flex;align-items:center;gap:8px;min-width:0}
+.dut-search-keycard-body{display:flex;align-items:center;gap:8px;min-width:0;flex:1}
 .dut-search-keyactions{display:flex;align-items:center;gap:6px;flex:none;margin-left:auto}
 .dut-search-keycard .dut-search-keyvalue{flex:1;min-width:0;font-family:var(--dsw-font-markdown-code-block-font-family,Consolas,monospace);font-size:11.5px;color:var(--dsw-alias-label-primary);background:var(--dsw-alias-bg-module-platform);user-select:text}
-.dut-search-keycard[data-revealed=yes] .dut-search-keycard-body{display:grid;gap:8px}
-.dut-search-keycard[data-revealed=yes] .dut-search-keyvalue{width:100%}
-.dut-search-keycard[data-revealed=yes] .dut-search-keyactions{justify-content:flex-end}
 .dut-search-input{box-sizing:border-box;flex:1;min-width:0;height:30px;padding:0 9px;border-radius:8px;border:1px solid var(--dsw-alias-border-l1);background:var(--dsw-alias-bg-layer-2);color:var(--dsw-alias-label-primary);font:inherit;font-size:12px}
 .dut-search-input:focus{outline:none;border-color:color-mix(in srgb,var(--dsw-alias-state-business-primary) 55%,transparent);box-shadow:0 0 0 2px color-mix(in srgb,var(--dsw-alias-state-business-primary) 10%,transparent)}
 .dut-search-input:disabled{opacity:.55;cursor:not-allowed}
@@ -130,15 +122,21 @@ export const SEARCH_CSS = `
 @media (max-width:760px){.dut-search-keys{grid-template-columns:1fr}.dut-search-field-head{flex-wrap:wrap}.dut-search-field-head .dut-select-wrap{width:100%;margin-left:0}.dut-search-field-head .dut-select-trigger{width:100%}}
 `
 
-let stylesInstalled = false
-function installSearchStyles(): void {
-  if (stylesInstalled) return
+/**
+ * Install the search settings stylesheet (idempotent); returns the disposer.
+ * Registered from the plugin `apply()` like every other section's stylesheet:
+ * this used to run inside the component body — a render-phase side effect that
+ * also left the `<style>` behind when the plugin was disposed.
+ */
+export function installSearchStyles(): () => void {
+  const id = 'dsh-ui-tweaks-search'
+  if (document.querySelector(`style[data-plugin-css="${id}"]`) !== null) return () => {}
   const style = document.createElement('style')
   style.dataset.plugin = 'dsh-ui-tweaks'
-  style.dataset.pluginCss = 'dsh-ui-tweaks-search'
+  style.dataset.pluginCss = id
   style.textContent = SEARCH_CSS
   document.head.appendChild(style)
-  stylesInstalled = true
+  return () => { style.remove() }
 }
 
 const KEY_ENGINES: readonly EngineKey[] = ['exa', 'tavily', 'keenable', 'perplexity', 'deepseek']
@@ -179,8 +177,9 @@ export function SearchSection({ controller, t }: SearchSectionProps) {
   const [revealed, setRevealed] = useState<Partial<Record<EngineKey, string>>>({})
   const [revealBusy, setRevealBusy] = useState<EngineKey | null>(null)
   const [copyBusy, setCopyBusy] = useState<EngineKey | null>(null)
-  const [error, setError] = useState<string | null>(null)
-  const [notice, setNotice] = useState<string | null>(null)
+  const toast = useToast()
+  const setError = (text: string | null): void => { if (text !== null) toast.show('err', text) }
+  const setNotice = (text: string | null): void => { if (text !== null) toast.show('ok', text) }
   const [testing, setTesting] = useState(false)
   const [testResult, setTestResult] = useState<{ ok: boolean; message: string } | null>(null)
   const generation = useMemo(() => ({ current: 0 }), [])
@@ -305,12 +304,12 @@ export function SearchSection({ controller, t }: SearchSectionProps) {
     return 'dut-search-key'
   }
 
-  installSearchStyles()
   const configuredCount = KEY_ENGINES.filter(key => snapshot?.keys?.[key] === true).length
   return (
     <div className="dut-search">
       <div className="dut-panel dut-search-shell">
-        <div className="dut-search-head">
+        <div className="dut-search-head dut-hero-tint">
+          <span className="dut-hero-logo" aria-hidden="true">🌐</span>
           <div className="dut-search-heading">
             <div className="dut-search-titleline">
               <h2>{t('searchTitle')}</h2>
@@ -322,8 +321,7 @@ export function SearchSection({ controller, t }: SearchSectionProps) {
           </button>
         </div>
         {testResult !== null ? <div className={'dut-search-banner ' + (testResult.ok ? 'dut-search-banner-ok' : 'dut-search-banner-err')}>{testResult.message}</div> : null}
-        {error !== null ? <div className="dut-search-banner dut-search-banner-err">{error}</div> : null}
-        {notice !== null ? <div className="dut-search-banner dut-search-banner-ok">{notice}</div> : null}
+        <ToastView toast={toast.toast} />
         <div className="dut-search-body">
           <div className="dut-search-field">
             <div className="dut-search-field-head">
@@ -390,11 +388,6 @@ export function SearchSection({ controller, t }: SearchSectionProps) {
                   <span className={'dut-search-badge' + (configured ? ' dut-search-ok' : '')}>
                     {configured ? t('keyConfigured') : t('keyNotConfigured')}
                   </span>
-                  {configured ? (
-                    <button type="button" className="dut-search-btn dut-search-keycopy" disabled={busy !== null || copyBusy === key || !writable} onClick={() => { copyKey(key, shownKey) }}>
-                      {copyBusy === key ? '…' : t('keyCopy')}
-                    </button>
-                  ) : null}
                 </div>
                 <div className="dut-search-keycard-body">
                   {configured ? (
@@ -416,6 +409,9 @@ export function SearchSection({ controller, t }: SearchSectionProps) {
                       <>
                         <button type="button" className="dut-search-btn dut-search-reveal" disabled={busy !== null || revealBusy === key || !writable} onClick={() => { revealKey(key) }}>
                           {revealBusy === key ? '…' : shownKey !== undefined ? t('keyHide') : t('keyShow')}
+                        </button>
+                        <button type="button" className="dut-search-btn dut-search-keycopy" disabled={busy !== null || copyBusy === key || !writable} onClick={() => { copyKey(key, shownKey) }}>
+                          {copyBusy === key ? '…' : t('keyCopy')}
                         </button>
                         <button type="button" className="dut-search-btn dut-search-clear" disabled={busy !== null || !writable} onClick={() => { clearKey(key) }}>{t('keyClear')}</button>
                       </>

@@ -83,6 +83,13 @@ const ACCEPT_LANG = 'zh-CN,zh;q=0.9,en;q=0.8'
 const FETCH_TIMEOUT_MS = 12_000
 const FETCH_ATTEMPTS = 3
 const FETCH_RETRY_DELAY_MS = 1_500
+/**
+ * Total budget for one `web_search` call's whole engine fallback chain.
+ * Per-engine timeouts (15–25s) bound a single attempt, but seven engines with
+ * three fetch attempts each could otherwise keep the tool call — and the HTTP
+ * route behind it — busy for minutes.
+ */
+const SEARCH_BUDGET_MS = 40_000
 const SNIPPET_MAX = 300
 
 function decodeEntities(text: string): string {
@@ -138,48 +145,74 @@ async function withTimeout<T>(ms: number, signal: AbortSignal | undefined, run: 
   }
 }
 
+/** Abortable sleep: resolves after `ms`, rejects as soon as the signal fires. */
+async function delay(ms: number, signal?: AbortSignal): Promise<void> {
+  if (signal?.aborted === true) throw signal.reason ?? new Error('aborted')
+  await new Promise<void>((resolve, reject) => {
+    let timer: NodeJS.Timeout | undefined
+    const onAbort = (): void => {
+      if (timer !== undefined) clearTimeout(timer)
+      reject(signal?.reason ?? new Error('aborted'))
+    }
+    timer = setTimeout(() => {
+      signal?.removeEventListener('abort', onAbort)
+      resolve()
+    }, ms)
+    signal?.addEventListener('abort', onAbort, { once: true })
+  })
+}
+
 async function fetchHtml(url: string, signal?: AbortSignal): Promise<string> {
   const controller = new AbortController()
   const timer = setTimeout(() => controller.abort(), FETCH_TIMEOUT_MS)
   const onAbort = () => controller.abort()
   signal?.addEventListener('abort', onAbort)
-  let response: Response
   try {
-    response = await fetch(url, {
-      headers: { 'user-agent': USER_AGENT, 'accept-language': ACCEPT_LANG },
-      signal: controller.signal,
-      redirect: 'follow',
-    })
-  } catch (error) {
-    if (signal?.aborted) throw error
-    throw new Error(`connection error: ${error instanceof Error ? error.message : String(error)}`)
+    let response: Response
+    try {
+      response = await fetch(url, {
+        headers: { 'user-agent': USER_AGENT, 'accept-language': ACCEPT_LANG },
+        signal: controller.signal,
+        redirect: 'follow',
+      })
+    } catch (error) {
+      if (signal?.aborted) throw error
+      throw new Error(`connection error: ${error instanceof Error ? error.message : String(error)}`)
+    }
+    if (!response.ok) throw new Error(`HTTP ${response.status} from ${url.split('?')[0] ?? url}`)
+    // The body read stays inside the same timeout scope: a server that answers
+    // headers and then stalls used to hang the whole web_search call.
+    const html = await response.text()
+    // DuckDuckGo answers the actual results page with 202 when it raises its
+    // anti-bot challenge; treat that as a rate-limit error so the caller can
+    // fall through to the next engine instead of parsing an empty result list.
+    if (response.status === 202 || /anomaly|captcha|unusual traffic|robot check/i.test(html.slice(0, 4000))) {
+      throw new Error('DuckDuckGo is rate-limited right now (anti-bot challenge, usually temporary)')
+    }
+    return html
   } finally {
     clearTimeout(timer)
     signal?.removeEventListener('abort', onAbort)
   }
-  if (!response.ok) throw new Error(`HTTP ${response.status} from ${url.split('?')[0] ?? url}`)
-  const html = await response.text()
-  // DuckDuckGo answers the actual results page with 202 when it raises its
-  // anti-bot challenge; treat that as a rate-limit error so the caller can
-  // fall through to the next engine instead of parsing an empty result list.
-  if (response.status === 202 || /anomaly|captcha|unusual traffic|robot check/i.test(html.slice(0, 4000))) {
-    throw new Error('DuckDuckGo is rate-limited right now (anti-bot challenge, usually temporary)')
-  }
-  return html
 }
 
 async function fetchHtmlWithRetry(url: string, signal?: AbortSignal): Promise<string> {
   let lastError: unknown = new Error('fetch failed')
   for (let attempt = 1; attempt <= FETCH_ATTEMPTS; attempt++) {
+    signal?.throwIfAborted()
     try {
       const html = await fetchHtml(url, signal)
       if (html.length > 500) return html
       lastError = new Error(`empty response (${html.length} bytes)`)
     } catch (error) {
+      if (signal?.aborted === true) throw error
       lastError = error
+      // A 4xx answer will not improve on the next attempt (the engine is
+      // refusing us) — let the chain move to the next engine immediately.
+      if (/^HTTP 4\d\d\b/u.test(error instanceof Error ? error.message : '')) break
     }
     if (attempt < FETCH_ATTEMPTS) {
-      await new Promise((resolve) => setTimeout(resolve, FETCH_RETRY_DELAY_MS))
+      await delay(FETCH_RETRY_DELAY_MS, signal)
     }
   }
   throw lastError
@@ -612,36 +645,59 @@ export function createSearchProvider(options: SearchProviderOptions): {
       const preferred = configured !== undefined && ENGINE_ORDER.includes(configured) ? configured : 'bing'
       const chain = [preferred, ...ENGINE_ORDER.filter(id => id !== preferred)]
       const searchOptions: SearchOptions = { bingMarket: config.bingMarket, resolveApiKey: options.resolveApiKey }
-      const cacheKey = `${query}\u0000${maxResults}\u0000${preferred}`
+      // The market is part of the result: Bing answers a different result set
+      // per market, so a cached zh-CN page must not satisfy a ja-JP query.
+      const cacheKey = `${query}\u0000${maxResults}\u0000${preferred}\u0000${config.bingMarket ?? ''}`
       const hit = cacheGet(cacheKey)
       if (hit) return hit
 
+      // One total budget for the whole chain (see SEARCH_BUDGET_MS).
+      const budget = new AbortController()
+      const onCallerAbort = (): void => budget.abort()
+      signal?.addEventListener('abort', onCallerAbort)
+      const budgetTimer = setTimeout(() => budget.abort(), SEARCH_BUDGET_MS)
+      const chainSignal = budget.signal
       let lastError: unknown
-      for (const engine of chain) {
-        // Engines without a keyless fallback are skipped before any request
-        // when their key is missing, so the chain moves on without noise.
-        const requiredKey = REQUIRED_API_KEYS[engine]
-        if (requiredKey !== undefined && options.resolveApiKey !== undefined) {
-          const key = await options.resolveApiKey(requiredKey)
-          if (!key) continue
-        }
-        try {
-          const result = await engines[engine](query, maxResults, searchOptions, signal)
-          if (result.sources.length > 0) {
-            cacheSet(cacheKey, { sources: result.sources, truncated: false })
-            return {
-              sources: result.sources,
-              truncated: false,
-              engine,
-              ...(engine !== preferred ? { content: `Note: ${preferred} unavailable or failed, using ${engine}.` } : {}),
-            }
+      try {
+        for (const engine of chain) {
+          // Engines without a keyless fallback are skipped before any request
+          // when their key is missing, so the chain moves on without noise.
+          const requiredKey = REQUIRED_API_KEYS[engine]
+          if (requiredKey !== undefined && options.resolveApiKey !== undefined) {
+            const key = await options.resolveApiKey(requiredKey)
+            if (!key) continue
           }
-          lastError = new Error(`engine "${engine}" returned 0 results`)
-        } catch (error) {
-          lastError = error
+          try {
+            const result = await engines[engine](query, maxResults, searchOptions, chainSignal)
+            if (result.sources.length > 0) {
+              // Cached WITH the engine that produced it, so a hit still reports
+              // which engine answered (a fallback note used to vanish on hit).
+              const value: SearchResult = {
+                sources: result.sources,
+                truncated: false,
+                engine,
+                ...(engine !== preferred ? { content: `Note: ${preferred} unavailable or failed, using ${engine}.` } : {}),
+              }
+              cacheSet(cacheKey, value)
+              return value
+            }
+            lastError = new Error(`engine "${engine}" returned 0 results`)
+          } catch (error) {
+            lastError = error
+          }
         }
+        throw lastError ?? new Error('all search engines failed')
+      } catch (error) {
+        // Only the total budget (not a caller cancel, not an engine failure)
+        // gets the summary message.
+        if (signal?.aborted !== true && chainSignal.aborted) {
+          throw new Error(`web search gave up after ${Math.round(SEARCH_BUDGET_MS / 1000)}s (engines tried: ${chain.join(', ')})`)
+        }
+        throw error
+      } finally {
+        clearTimeout(budgetTimer)
+        signal?.removeEventListener('abort', onCallerAbort)
       }
-      throw lastError ?? new Error('all search engines failed')
     },
   }
 }

@@ -23,15 +23,15 @@
  * @module dsh-ui-tweaks/mcp
  */
 
-import { readFile, rename, writeFile } from 'node:fs/promises'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { parse, parseDocument, stringify, Document, YAMLMap, YAMLSeq } from 'yaml'
+import { parse, stringify, Document, YAMLMap, YAMLSeq } from 'yaml'
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import type { Context } from '@deepseek-ai/cordis'
 // Type-only import activates the webServer Context declaration.
 import type {} from '@deepseek-ai/dsh-host-webserver'
-import { isRecord, json, messageOf, readJson, requestError, sameOriginPost } from './web.ts'
+import { isRecord, json, messageOf, readJson, requestError, requestFailure, sameOriginPost } from './web.ts'
+import { updatePatchDocument } from './patch-file.ts'
 
 /** Exact route used by the browser MCP manager. */
 export const MCP_ROUTE = '/_dsh/ui-tweaks/mcp'
@@ -76,6 +76,12 @@ export interface McpServerInput {
   headers?: Record<string, string>
   env?: Record<string, string>
   toolCallTimeoutMs?: number
+  /** Working directory for a stdio server (hand-edited via the YAML editor). */
+  cwd?: string
+  /** Keep the session usable when the server fails at startup. */
+  failOnStartupError?: boolean
+  /** Reconnect policy, passed through verbatim (shape owned by dsh-mcp-client). */
+  reconnect?: unknown
   disabled: boolean
 }
 
@@ -86,7 +92,12 @@ export interface McpSnapshot {
 type McpRequest =
   | { action: 'remove'; id: string }
   | { action: 'set-enabled'; id: string; enabled: boolean }
-  | { action: 'save'; server: McpServerInput }
+  | {
+    action: 'save'
+    server: McpServerInput
+    /** True when the payload came from the raw YAML editor, which owns every key. */
+    fromYaml: boolean
+  }
 
 /** Structural face of one Cordis loader entry (see cordis-plugin-loader). */
 interface LoaderEntryLike {
@@ -280,24 +291,9 @@ export class McpBackend {
   }
 
   private async mutatePatchFile(mutate: (doc: Document) => void): Promise<void> {
-    const path = this.patchFilePath()
-    let doc: Document
-    try {
-      doc = parseDocument(await readFile(path, 'utf8'))
-    } catch (error) {
-      throw new Error(`failed to read profile patch file: ${messageOf(error)}`)
-    }
-    if (!(doc.contents instanceof YAMLSeq) || doc.contents.items.length === 0) {
-      doc.contents = doc.createNode([])
-    }
-    mutate(doc)
-    const tmp = `${path}.${process.pid}.tmp`
-    try {
-      await writeFile(tmp, doc.toString(), 'utf8')
-      await rename(tmp, path)
-    } catch (error) {
-      throw new Error(`failed to write profile patch file: ${messageOf(error)}`)
-    }
+    // Serialized + validated: an unparseable patch is refused rather than
+    // "repaired" into an empty document (that erased every other plugin entry).
+    await updatePatchDocument(this.patchFilePath(), mutate)
   }
 
   private validateInput(input: McpServerInput): void {
@@ -314,6 +310,12 @@ export class McpBackend {
     if (input.toolCallTimeoutMs !== undefined && (!Number.isInteger(input.toolCallTimeoutMs) || input.toolCallTimeoutMs <= 0)) {
       throw new TypeError('超时时间必须是正整数（毫秒）')
     }
+    if (input.cwd !== undefined && (typeof input.cwd !== 'string' || input.cwd.trim() === '')) {
+      throw new TypeError('cwd 必须是非空字符串')
+    }
+    if (input.failOnStartupError !== undefined && typeof input.failOnStartupError !== 'boolean') {
+      throw new TypeError('failOnStartupError 必须是布尔值')
+    }
     if (input.transport === 'streamable-http') {
       if (typeof input.url !== 'string' || !/^https?:\/\//u.test(input.url)) {
         throw new TypeError('URL 必须以 http:// 或 https:// 开头')
@@ -326,20 +328,40 @@ export class McpBackend {
   }
 
   /** Add or edit one server (upsert by id), persisting to the profile patch file. */
-  private async save(input: McpServerInput): Promise<void> {
+  private async save(input: McpServerInput, fromYaml: boolean): Promise<void> {
     this.validateInput(input)
     const serverNameTaken = (this.snapshot().servers.some(server =>
       server.serverName === input.serverName && server.id !== input.id))
     if (serverNameTaken) throw new Error(`服务器名称 ${input.serverName} 已被其他实例使用`)
     await this.mutatePatchFile((doc) => {
       const found = this.findPatchEntry(doc, input.id)
+      // The structured form only manages its own fields; keys it does not know
+      // (a hand-written `cwd`, the reconnect policy) must survive an edit. The
+      // YAML editor owns every key, so it may remove them.
+      const merged = found === undefined || fromYaml
+        ? input
+        : { ...this.extrasOf(found.entry), ...input }
       if (found !== undefined) {
         // Replace the entry in place (edit), preserving its position.
-        found.seq.items[found.index] = this.entryNode(doc, input) as YAMLMap
+        found.seq.items[found.index] = this.entryNode(doc, merged) as YAMLMap
       } else {
-        this.insertTarget(doc).add(this.entryNode(doc, input))
+        this.insertTarget(doc).add(this.entryNode(doc, merged))
       }
     })
+  }
+
+  /** Config keys the structured editor does not manage (only the YAML one does). */
+  private extrasOf(entry: YAMLMap): Partial<McpServerInput> {
+    const config = entry.get('config')
+    if (!(config instanceof YAMLMap)) return {}
+    const out: Partial<McpServerInput> = {}
+    const cwd = config.get('cwd')
+    if (typeof cwd === 'string' && cwd !== '') out.cwd = cwd
+    const failOnStartupError = config.get('failOnStartupError')
+    if (typeof failOnStartupError === 'boolean') out.failOnStartupError = failOnStartupError
+    const reconnect = config.get('reconnect')
+    if (reconnect !== undefined) out.reconnect = reconnect
+    return out
   }
 
   /** Delete one server from the profile patch file. */
@@ -399,11 +421,11 @@ export class McpBackend {
     try {
       if (request.action === 'remove') await this.remove(request.id)
       else if (request.action === 'set-enabled') await this.setEnabled(request.id, request.enabled)
-      else await this.save(request.server)
+      else await this.save(request.server, request.fromYaml)
       json(res, 200, { ok: true, value: this.snapshot() })
     } catch (error) {
       this.ctx.logger.warn('dsh-ui-tweaks MCP mutation failed: %s', messageOf(error))
-      requestError(res, 400, 'mcp-rejected', messageOf(error))
+      requestFailure(res, error)
     }
   }
 }
@@ -414,6 +436,8 @@ function buildConfig(input: McpServerInput): Record<string, unknown> {
     serverName: input.serverName,
   }
   if (input.toolCallTimeoutMs !== undefined) base.toolCallTimeoutMs = input.toolCallTimeoutMs
+  if (input.failOnStartupError !== undefined) base.failOnStartupError = input.failOnStartupError
+  if (input.reconnect !== undefined) base.reconnect = input.reconnect
   if (input.transport === 'streamable-http') {
     return {
       ...base,
@@ -423,6 +447,7 @@ function buildConfig(input: McpServerInput): Record<string, unknown> {
   }
   return {
     ...base,
+    ...(input.cwd !== undefined ? { cwd: input.cwd } : {}),
     command: input.command ?? '',
     args: input.args ?? [],
     env: input.env ?? {},
@@ -436,7 +461,7 @@ const ALLOWED_CONFIG_KEYS = new Set([
 ])
 
 /** Parse and validate one server config given as raw YAML text. */
-function parseYamlConfig(source: string): Omit<McpServerInput, 'id' | 'disabled'> {
+export function parseYamlConfig(source: string): Omit<McpServerInput, 'id' | 'disabled'> {
   let raw: unknown
   try {
     raw = parse(source)
@@ -460,6 +485,18 @@ function parseYamlConfig(source: string): Omit<McpServerInput, 'id' | 'disabled'
     }
     toolCallTimeoutMs = raw.toolCallTimeoutMs
   }
+  // Hand-editable extras: validate the simple ones, pass the rest through.
+  if (raw.cwd !== undefined && (typeof raw.cwd !== 'string' || raw.cwd.trim() === '')) {
+    throw new TypeError('cwd 必须是非空字符串')
+  }
+  if (raw.failOnStartupError !== undefined && typeof raw.failOnStartupError !== 'boolean') {
+    throw new TypeError('failOnStartupError 必须是布尔值')
+  }
+  const extras = {
+    ...(raw.cwd !== undefined ? { cwd: raw.cwd } : {}),
+    ...(raw.failOnStartupError !== undefined ? { failOnStartupError: raw.failOnStartupError } : {}),
+    ...(raw.reconnect !== undefined ? { reconnect: raw.reconnect } : {}),
+  }
   if (transport === 'streamable-http') {
     if (typeof raw.url !== 'string' || !/^https?:\/\//u.test(raw.url)) throw new TypeError('url 必须以 http:// 或 https:// 开头')
     return {
@@ -467,6 +504,7 @@ function parseYamlConfig(source: string): Omit<McpServerInput, 'id' | 'disabled'
       transport,
       url: raw.url,
       headers: asStringRecord(raw.headers),
+      ...extras,
       ...(toolCallTimeoutMs !== undefined ? { toolCallTimeoutMs } : {}),
     }
   }
@@ -477,6 +515,7 @@ function parseYamlConfig(source: string): Omit<McpServerInput, 'id' | 'disabled'
     command: raw.command,
     args: asStringArray(raw.args),
     env: asStringRecord(raw.env),
+    ...extras,
     ...(toolCallTimeoutMs !== undefined ? { toolCallTimeoutMs } : {}),
   }
 }
@@ -501,7 +540,7 @@ function parseRequest(value: unknown): McpRequest {
     if (typeof value.yaml === 'string') {
       // YAML-mode save: the config is written as raw YAML text.
       if (typeof idRaw !== 'string' || idRaw.length === 0) throw new TypeError('save (yaml) requires server.id')
-      return { action: 'save', server: { ...parseYamlConfig(value.yaml), id: idRaw, disabled } }
+      return { action: 'save', server: { ...parseYamlConfig(value.yaml), id: idRaw, disabled }, fromYaml: true }
     }
     if (server === undefined) throw new TypeError('server must be an object')
     const input: McpServerInput = {
@@ -516,7 +555,7 @@ function parseRequest(value: unknown): McpRequest {
       ...(typeof server.toolCallTimeoutMs === 'number' ? { toolCallTimeoutMs: server.toolCallTimeoutMs } : {}),
       disabled,
     }
-    return { action: 'save', server: input }
+    return { action: 'save', server: input, fromYaml: false }
   }
   throw new TypeError('action must be "remove", "set-enabled" or "save"')
 }

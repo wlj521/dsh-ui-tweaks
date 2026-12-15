@@ -40,8 +40,8 @@ export const name = 'dsh-ui-tweaks'
  */
 export { Config }
 
-/** Required services: the settings seam is the whole server-side surface. */
-export const inject = ['settings', 'web']
+/** Required service: settings is the only thing every feature needs. */
+export const inject = ['settings']
 
 export function apply(ctx: Context): void {
   // The Settings form is derived from the exported `Config` schema (DSH
@@ -83,13 +83,21 @@ export function apply(ctx: Context): void {
   // Bing market come live from the ui-tweaks settings form; engine API
   // keys resolve through the credentials center (~/.dsh/.credentials.yaml)
   // first, then the process environment.
-  const web = ctx as Context & { web?: WebSearchSeam }
+  //
+  // `web` is acquired through ctx.inject rather than the plugin-level `inject`
+  // list: only this takeover needs it, and its absence must not keep GitBar,
+  // the archive panel or the MCP manager from loading (the plugin-level list
+  // would leave the whole plugin inactive).
   const searchEnabledNow = (): boolean => {
     const row = ctx.settings.describe().find(candidate => candidate.ns === UI_TWEAKS_SETTINGS_NAMESPACE)
     return ((row?.value as { searchEnabled?: unknown } | undefined)?.searchEnabled) === true
   }
-  const seam = web.web
-  if (seam) {
+  ctx.inject(['web'], (webCtx) => {
+    const seam = (webCtx as Context & { web?: WebSearchSeam }).web
+    if (seam === undefined) {
+      webCtx.logger.warn('[dsh-ui-tweaks] web seam not found; built-in web_search stays on the stock backend')
+      return
+    }
     const readConfig = (): SearchProviderConfig => {
       const row = ctx.settings.describe().find(candidate => candidate.ns === UI_TWEAKS_SETTINGS_NAMESPACE)
       const value = row?.value as { searchEnabled?: unknown; searchEngine?: unknown; bingMarket?: unknown } | undefined
@@ -133,9 +141,7 @@ export function apply(ctx: Context): void {
     }).catch((error: unknown) => {
       ctx.logger.warn('[dsh-ui-tweaks] search patch sync failed: %s', error instanceof Error ? error.message : String(error))
     })
-  } else {
-    ctx.logger.warn('[dsh-ui-tweaks] web seam not found; built-in web_search stays on the stock backend')
-  }
+  })
 
   ctx.logger.info('[dsh-ui-tweaks] settings schema exported and Web routes mounted')
 }

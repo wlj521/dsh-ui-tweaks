@@ -15,14 +15,22 @@
  */
 
 import { execFile } from 'node:child_process'
-import { existsSync, readFileSync, statSync } from 'node:fs'
+import { existsSync } from 'node:fs'
 import { open, readFile, stat } from 'node:fs/promises'
 import { resolve, sep } from 'node:path'
 import type { Context } from '@deepseek-ai/cordis'
+import { RouteFailure } from './web.ts'
+
+/** Caller input git will refuse: answer 400 instead of the default conflict. */
+function inputError(message: string): RouteFailure {
+  return new RouteFailure(message, 400, 'invalid-request')
+}
 
 /** One changed file with its ±line counts. */
 export interface GitFileChange {
   path: string
+  /** Source path of a rename/copy entry (`path` is the destination). */
+  oldPath?: string
   /** Display status: M / A / D / R / C / U (untracked). */
   status: string
   added: number
@@ -144,6 +152,12 @@ const MAX_DIFF_ROWS = 500
 
 const GIT_TIMEOUT_MS = 10000
 
+/** How long one snapshot may be reused by another poller (header chip, diff tab…). */
+const SNAPSHOT_TTL_MS = 2500
+
+/** Untracked-file line counts run with at most this many reads in flight. */
+const UNTRACKED_READ_CONCURRENCY = 8
+
 interface RunResult {
   stdout: string
   stderr: string
@@ -192,8 +206,8 @@ function runGit(
 /** Parse `git status --porcelain=v1 -z --branch` output into XY entries with
  *  paths. The leading `## ` branch-header record (present because of
  *  `--branch`) is skipped here; `parseStatusHeader` decodes it. */
-function parseStatusPorcelainZ(stdout: string): Array<{ index: string; worktree: string; path: string }> {
-  const out: Array<{ index: string; worktree: string; path: string }> = []
+export function parseStatusPorcelainZ(stdout: string): Array<{ index: string; worktree: string; path: string; oldPath?: string }> {
+  const out: Array<{ index: string; worktree: string; path: string; oldPath?: string }> = []
   const parts = stdout.split('\0')
   for (let i = 0; i < parts.length; i++) {
     const part = parts[i]
@@ -203,13 +217,21 @@ function parseStatusPorcelainZ(stdout: string): Array<{ index: string; worktree:
     let path = part.slice(3)
     const index = xy.charAt(0)
     const worktree = xy.charAt(1)
-    // Rename/copy entries list the source path then the destination path.
+    // With -z, rename/copy entries put the DESTINATION path in this record and
+    // the SOURCE path in the next NUL field (non-z is the other way round).
+    // Keep the destination — it is what the worktree contains now; only skip
+    // the source record. (Keeping the source showed a file that no longer
+    // exists, and its numstat key never matched.)
     if (index === 'R' || index === 'C') {
-      const next = parts[i + 1]
-      if (next !== undefined && next !== '') {
-        path = next
-        i++
-      }
+      const source = parts[i + 1]
+      i++
+      if (path === '') continue
+      // The source is needed by the selective commit: `git commit -- <dest>`
+      // alone would record an ADD and leave the deletion staged.
+      out.push(source !== undefined && source !== ''
+        ? { index, worktree, path, oldPath: source }
+        : { index, worktree, path })
+      continue
     }
     if (path !== '') out.push({ index, worktree, path })
   }
@@ -219,7 +241,7 @@ function parseStatusPorcelainZ(stdout: string): Array<{ index: string; worktree:
 /** Branch/upstream/tracking info carried by the `## ` record of
  *  `git status --porcelain -z --branch` — replaces three separate git calls
  *  (branch --show-current, rev-parse @{upstream}, rev-list --count). */
-interface StatusHeader {
+export interface StatusHeader {
   branch: string | null
   detached: boolean
   upstream?: string
@@ -227,7 +249,7 @@ interface StatusHeader {
   behind: number
 }
 
-function parseStatusHeader(stdout: string): StatusHeader {
+export function parseStatusHeader(stdout: string): StatusHeader {
   const first = stdout.split('\0', 1)[0] ?? ''
   if (!first.startsWith('## ')) return { branch: null, detached: false, ahead: 0, behind: 0 }
   const header = first.slice(3)
@@ -257,11 +279,18 @@ function parseStatusHeader(stdout: string): StatusHeader {
   return out
 }
 
-/** Parse `git diff --numstat` (non-z) into path → { added, deleted }. */
-function parseNumstat(stdout: string): Map<string, { added: number; deleted: number }> {
+/**
+ * Parse `git diff --numstat -z` output into a path → {added, deleted} map.
+ * Records are NUL-separated: a normal entry is `added\tdeleted\tpath`, a
+ * rename/copy entry is `added\tdeleted\t` followed by the old path and then
+ * the new path. The key is always the NEW path, matching `status -z`.
+ */
+export function parseNumstat(stdout: string): Map<string, { added: number; deleted: number }> {
   const out = new Map<string, { added: number; deleted: number }>()
-  for (const line of stdout.split('\n')) {
-    if (line === '') continue
+  const fields = stdout.split('\0')
+  for (let i = 0; i < fields.length; i += 1) {
+    const line = fields[i]
+    if (line === undefined || line === '') continue
     const tab1 = line.indexOf('\t')
     if (tab1 < 0) continue
     const tab2 = line.indexOf('\t', tab1 + 1)
@@ -269,8 +298,13 @@ function parseNumstat(stdout: string): Map<string, { added: number; deleted: num
     const addedRaw = line.slice(0, tab1)
     const deletedRaw = line.slice(tab1 + 1, tab2)
     let path = line.slice(tab2 + 1)
-    // Rename records carry `old => new`.
-    if (path.includes(' => ')) path = path.split(' => ')[1]?.trim() ?? path
+    if (path === '') {
+      // Rename/copy: the old and new paths are the next two NUL fields.
+      const newPath = fields[i + 2]
+      i += 2
+      if (newPath === undefined || newPath === '') continue
+      path = newPath
+    }
     if (path === '') continue
     // Binary files report `-` in both numeric fields.
     const added = addedRaw === '-' ? 0 : Number(addedRaw) || 0
@@ -289,7 +323,7 @@ function mergeNumstat(map: Map<string, { added: number; deleted: number }>, stdo
 function resolveWithin(cwd: string, path: string): string {
   const full = resolve(cwd, path)
   if (full !== cwd && !full.startsWith(cwd + sep)) {
-    throw new Error(`path escapes the working directory: ${path}`)
+    throw inputError(`path escapes the working directory: ${path}`)
   }
   return full
 }
@@ -313,30 +347,47 @@ async function countFileLines(cwd: string, path: string): Promise<number> {
   }
 }
 
-/** Read a text file (or a deleted file's HEAD content) with a size cap. */
-function readFileContent(cwd: string, path: string, signal?: AbortSignal): Promise<{ content: string; truncated: boolean }> {
-  return (async () => {
-    const full = resolveWithin(cwd, path)
-    if (existsSync(full)) {
-      const stat = statSync(full)
-      if (stat.size > MAX_DIFF_FILE_BYTES) {
-        // Read the head of the file only; mark truncated.
-        const fd = await open(full, 'r')
-        try {
-          const buf = Buffer.alloc(MAX_DIFF_FILE_BYTES)
-          const { bytesRead } = await fd.read(buf, 0, MAX_DIFF_FILE_BYTES, 0)
-          return { content: buf.subarray(0, bytesRead).toString('utf8'), truncated: stat.size > MAX_DIFF_FILE_BYTES }
-        } finally {
-          await fd.close()
-        }
+/** Read a text file (or a deleted file's HEAD content) with a size cap.
+ *  Async (fs/promises): a 1 MiB read used to block the host event loop. */
+async function readFileContent(cwd: string, path: string, signal?: AbortSignal): Promise<{ content: string; truncated: boolean }> {
+  const full = resolveWithin(cwd, path)
+  try {
+    const info = await stat(full)
+    if (info.size > MAX_DIFF_FILE_BYTES) {
+      // Read the head of the file only; mark truncated.
+      const fd = await open(full, 'r')
+      try {
+        const buf = Buffer.alloc(MAX_DIFF_FILE_BYTES)
+        const { bytesRead } = await fd.read(buf, 0, MAX_DIFF_FILE_BYTES, 0)
+        return { content: buf.subarray(0, bytesRead).toString('utf8'), truncated: true }
+      } finally {
+        await fd.close()
       }
-      return { content: readFileSync(full, 'utf8'), truncated: false }
     }
-    // Deleted (or renamed-away) file: read from HEAD.
-    const { stdout } = await runGit(cwd, ['show', `HEAD:${path}`], { signal })
-    const truncated = Buffer.byteLength(stdout) > MAX_DIFF_FILE_BYTES
-    return { content: truncated ? stdout.slice(0, MAX_DIFF_FILE_BYTES) : stdout, truncated }
-  })()
+    return { content: await readFile(full, 'utf8'), truncated: false }
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException).code
+    if (code !== 'ENOENT' && code !== 'ENOTDIR') throw error
+  }
+  // Deleted (or renamed-away) file: read from HEAD.
+  const { stdout } = await runGit(cwd, ['show', `HEAD:${path}`], { signal })
+  const truncated = Buffer.byteLength(stdout) > MAX_DIFF_FILE_BYTES
+  return { content: truncated ? stdout.slice(0, MAX_DIFF_FILE_BYTES) : stdout, truncated }
+}
+
+/** Run `run` over `items` with at most `limit` promises in flight. */
+async function mapLimit<T, R>(items: readonly T[], limit: number, run: (item: T) => Promise<R>): Promise<R[]> {
+  const out: R[] = new Array<R>(items.length)
+  let next = 0
+  const worker = async (): Promise<void> => {
+    while (next < items.length) {
+      const index = next
+      next += 1
+      out[index] = await run(items[index] as T)
+    }
+  }
+  await Promise.all(Array.from({ length: Math.min(Math.max(1, limit), Math.max(items.length, 1)) }, worker))
+  return out
 }
 
 /** Parse a unified diff stream into typed lines with line numbers. */
@@ -429,21 +480,63 @@ export class GitBackend {
     return this.resolveCwd(target.session) ?? this.resolveWorkspaceCwd(target.ws)
   }
 
+  /** Short-lived snapshot cache: the header chip, the diff tab and an open
+   *  diff panel poll the same session independently; a 2.5s window folds
+   *  those ticks into one git spawn batch. Mutating requests invalidate it. */
+  private readonly snapshotCache = new Map<string, { at: number; snapshot: GitSnapshot }>()
+  /** One in-flight batch per cwd so simultaneous pollers share it. */
+  private readonly snapshotInflight = new Map<string, Promise<GitSnapshot>>()
+
+  /** Drop cached snapshots — call after any mutating git command. */
+  invalidate(cwd?: string): void {
+    if (cwd === undefined) this.snapshotCache.clear()
+    else this.snapshotCache.delete(cwd)
+  }
+
+  /**
+   * Status snapshot with a short TTL and in-flight coalescing. Aborting
+   * `signal` only stops this waiter; the shared batch (bounded by the git
+   * timeout) keeps running for the other pollers and fills the cache.
+   */
+  async snapshot(cwd: string, signal?: AbortSignal): Promise<GitSnapshot> {
+    signal?.throwIfAborted()
+    const cached = this.snapshotCache.get(cwd)
+    if (cached !== undefined && Date.now() - cached.at < SNAPSHOT_TTL_MS) return cached.snapshot
+    let pending = this.snapshotInflight.get(cwd)
+    if (pending === undefined) {
+      const task = this.buildSnapshot(cwd)
+        .then((snapshot) => {
+          this.snapshotCache.set(cwd, { at: Date.now(), snapshot })
+          return snapshot
+        })
+        .finally(() => {
+          if (this.snapshotInflight.get(cwd) === task) this.snapshotInflight.delete(cwd)
+        })
+      pending = task
+      this.snapshotInflight.set(cwd, pending)
+    }
+    const snapshot = await pending
+    signal?.throwIfAborted()
+    return snapshot
+  }
+
   /** Full status snapshot for a session's cwd. One merged `status -z --branch
    *  --untracked-files=all` call carries branch/upstream/tracking and the
    *  per-file untracked list (no ls-files expansion pass), and every read —
    *  repo probe included — runs in one parallel batch. The previous nine
    *  sequential process spawns cost ~700ms on Windows, this costs one spawn. */
-  async snapshot(cwd: string, signal?: AbortSignal): Promise<GitSnapshot> {
+  private async buildSnapshot(cwd: string, signal?: AbortSignal): Promise<GitSnapshot> {
     const [inside, status, worktreeNumstat, stagedNumstat, remotes] = await Promise.all([
       runGit(cwd, ['rev-parse', '--is-inside-work-tree'], { signal }).catch(() => undefined),
       runGit(cwd, ['status', '--porcelain=v1', '-z', '--branch', '--untracked-files=all'], { signal }).catch(() => undefined),
-      runGit(cwd, ['diff', '--numstat'], { signal }).catch(() => undefined),
-      runGit(cwd, ['diff', '--cached', '--numstat'], { signal }).catch(() => undefined),
+      runGit(cwd, ['diff', '--numstat', '-z'], { signal }).catch(() => undefined),
+      runGit(cwd, ['diff', '--cached', '--numstat', '-z'], { signal }).catch(() => undefined),
       runGit(cwd, ['remote'], { signal }).catch(() => undefined),
     ])
     if (inside === undefined || status === undefined) {
-      return { ...NO_REPO, cwd }
+      // Fresh array: the shared NO_REPO literal's `files` must never be
+      // handed out (a caller mutating it would leak into every later answer).
+      return { ...NO_REPO, cwd, files: [] }
     }
 
     const header = parseStatusHeader(status.stdout)
@@ -468,6 +561,7 @@ export class GitBackend {
       const nums = numstat.get(entry.path)
       files.push({
         path: entry.path,
+        ...(entry.oldPath !== undefined ? { oldPath: entry.oldPath } : {}),
         status: untrackedFile ? 'U' : entry.index === ' ' ? entry.worktree : entry.index,
         added: nums?.added ?? 0,
         deleted: nums?.deleted ?? 0,
@@ -477,9 +571,9 @@ export class GitBackend {
     // Untracked files never appear in numstat; describe each by its line
     // count. Concurrent async reads — a batch of new files must not block the
     // plugin's event loop the way one sync read per file used to.
-    await Promise.all(files.filter(file => file.untracked).map(async file => {
+    await mapLimit(files.filter(file => file.untracked), UNTRACKED_READ_CONCURRENCY, async (file) => {
       file.added = await countFileLines(cwd, file.path)
-    }))
+    })
     files.sort((a, b) => a.path.localeCompare(b.path))
 
     let totalAdded = 0
@@ -551,8 +645,8 @@ export class GitBackend {
    * returns the whole file with added lines marked.
    */
   async diff(cwd: string, path: string, mode: 'hunk' | 'full', signal?: AbortSignal): Promise<GitDiffResult> {
-    if (path.includes('\0')) throw new Error('invalid path')
-    if (mode !== 'hunk' && mode !== 'full') throw new Error('invalid mode')
+    if (path.includes('\0')) throw inputError('invalid path')
+    if (mode !== 'hunk' && mode !== 'full') throw inputError('invalid mode')
 
     // New / untracked files have no HEAD side; the whole file is an addition.
     let isUntracked = false
@@ -570,7 +664,7 @@ export class GitBackend {
     }
 
     if (!hasHeadVersion && !isUntracked) {
-      throw new Error(`not a changed file in this repository: ${path}`)
+      throw new RouteFailure(`not a changed file in this repository: ${path}`, 404, 'not-changed')
     }
 
     const fromHead = !isUntracked && hasHeadVersion
@@ -587,13 +681,23 @@ export class GitBackend {
     if (mode === 'hunk') {
       if (!fromHead) {
         const { content, truncated } = await readFileContent(cwd, path, signal)
-        const lines = content.split('\n').map((text, i) => ({
+        const lines: DiffLine[] = content.split('\n').map((text, i) => ({
           type: 'add' as const,
           old: null,
           new: i + 1,
           text,
         }))
         if (lines.length > 0 && lines[lines.length - 1]?.text === '') lines.pop()
+        // Same row cap as the tracked hunk view: an untracked file may be up
+        // to MAX_DIFF_FILE_BYTES long, which is hundreds of thousands of rows.
+        if (lines.length > MAX_DIFF_ROWS) {
+          return {
+            path,
+            mode,
+            lines: [...lines.slice(0, MAX_DIFF_ROWS), { type: 'hunk', old: null, new: null, text: `… diff truncated (${lines.length} lines)` }],
+            truncated: true,
+          }
+        }
         return { path, mode, lines, truncated }
       }
       if (hunkLines.length > MAX_DIFF_ROWS) {
@@ -637,22 +741,29 @@ export class GitBackend {
     opts: { push?: boolean; exclude?: readonly string[]; tag?: string; signal?: AbortSignal } = {},
   ): Promise<{ hash?: string; pushed: boolean; tag?: string }> {
     const msg = message.trim()
-    if (msg === '') throw new Error('commit message is empty')
+    if (msg === '') throw inputError('commit message is empty')
     const exclude = (opts.exclude ?? []).filter(path => path !== '')
     if (exclude.length === 0) {
       await runGit(cwd, ['add', '-A'], { signal: opts.signal })
+      await runGit(cwd, ['commit', '-m', msg], { signal: opts.signal })
     } else {
-      // Exclusions requested: unstage everything, then stage only the files
-      // that were NOT excluded.
-      await runGit(cwd, ['reset'], { signal: opts.signal })
-      const snapshot = await this.snapshot(cwd, opts.signal)
-      const included = snapshot.files
-        .filter(file => !exclude.includes(file.path))
-        .map(file => file.path)
+      // Selective commit. `git commit -- <pathspec>` records the CURRENT
+      // WORKTREE content of those paths and leaves every other index entry
+      // untouched, so a user's own staged work survives. (The previous
+      // `git reset` wiped their staging, then staged only the included files.)
+      // A rename needs its source in the pathspec as well: with the destination
+      // alone, git records an ADD and leaves the deletion staged.
+      const snapshot = await this.buildSnapshot(cwd, opts.signal)
+      const included = snapshot.files.filter(file => !exclude.includes(file.path))
       if (included.length === 0) throw new Error('no files to commit — everything is excluded')
-      await runGit(cwd, ['add', '--', ...included], { signal: opts.signal })
+      const paths = included.flatMap(file =>
+        file.oldPath === undefined ? [file.path] : [file.path, file.oldPath])
+      // A never-tracked file is unknown to git: a pathspec commit refuses it
+      // until the path exists in the index. Intent-to-add records the path only.
+      const untracked = included.filter(file => file.untracked).map(file => file.path)
+      if (untracked.length > 0) await runGit(cwd, ['add', '-N', '--', ...untracked], { signal: opts.signal })
+      await runGit(cwd, ['commit', '-m', msg, '--', ...paths], { signal: opts.signal })
     }
-    await runGit(cwd, ['commit', '-m', msg], { signal: opts.signal })
     let hash: string | undefined
     try {
       const { stdout } = await runGit(cwd, ['rev-parse', '--short', 'HEAD'], { signal: opts.signal })
@@ -683,7 +794,7 @@ export class GitBackend {
 
   /** Delete a local branch (force; the UI confirms first). Protected branches cannot be deleted. */
   async deleteBranch(cwd: string, name: string, signal?: AbortSignal): Promise<void> {
-    if (!isValidBranchName(name)) throw new Error('invalid branch name')
+    if (!isValidBranchName(name)) throw inputError('invalid branch name')
     if (isProtectedBranchName(name)) throw new Error(`cannot delete protected branch: ${name}`)
     const { stdout } = await runGit(cwd, ['branch', '--show-current'], { signal })
     if (stdout.trim() === name) throw new Error(`cannot delete the current branch: ${name}`)
@@ -697,11 +808,11 @@ export class GitBackend {
    */
   async deleteRemoteBranch(cwd: string, name: string, signal?: AbortSignal): Promise<void> {
     const idx = name.indexOf('/')
-    if (idx <= 0 || idx === name.length - 1) throw new Error('invalid remote branch name')
+    if (idx <= 0 || idx === name.length - 1) throw inputError('invalid remote branch name')
     const remote = name.slice(0, idx)
     const branch = name.slice(idx + 1)
     if (remote.includes('/') || !isValidBranchName(remote) || !isValidBranchName(branch)) {
-      throw new Error('invalid remote branch name')
+      throw inputError('invalid remote branch name')
     }
     if (isProtectedBranchName(branch)) throw new Error(`cannot delete protected branch: ${branch}`)
     await runGit(cwd, ['push', remote, '--delete', branch], { signal })
@@ -715,7 +826,7 @@ export class GitBackend {
    * deleting the old remote branch stays an explicit separate step.
    */
   async renameBranch(cwd: string, name: string, newName: string, signal?: AbortSignal): Promise<void> {
-    if (!isValidBranchName(name) || !isValidBranchName(newName)) throw new Error('invalid branch name')
+    if (!isValidBranchName(name) || !isValidBranchName(newName)) throw inputError('invalid branch name')
     if (isProtectedBranchName(name)) throw new Error(`cannot rename protected branch: ${name}`)
     if (name === newName) return
     await runGit(cwd, ['branch', '-m', name, newName], { signal })
@@ -748,7 +859,7 @@ export class GitBackend {
     name: string,
     opts: { message?: string; ref?: string; signal?: AbortSignal } = {},
   ): Promise<void> {
-    if (!isValidTagName(name)) throw new Error('invalid tag name')
+    if (!isValidTagName(name)) throw inputError('invalid tag name')
     const message = opts.message?.trim() ?? ''
     const ref = opts.ref?.trim() ?? ''
     const args = message !== '' ? ['tag', '-a', name, '-m', message] : ['tag', name]
@@ -758,14 +869,14 @@ export class GitBackend {
 
   /** Delete a local tag (`git tag -d`). Remote tags stay untouched. */
   async deleteTag(cwd: string, name: string, signal?: AbortSignal): Promise<void> {
-    if (!isValidTagName(name)) throw new Error('invalid tag name')
+    if (!isValidTagName(name)) throw inputError('invalid tag name')
     await runGit(cwd, ['tag', '-d', name], { signal })
   }
 
   /** Push one tag to `origin` — git never ships tags with a plain push. */
   async pushTag(cwd: string, name: string, signal?: AbortSignal): Promise<void> {
-    if (!isValidTagName(name)) throw new Error('invalid tag name')
-    await runGit(cwd, ['push', 'origin', name], { signal })
+    if (!isValidTagName(name)) throw inputError('invalid tag name')
+    await runGit(cwd, ['push', await this.preferredRemote(cwd, signal), name], { signal })
   }
 
   /**
@@ -779,7 +890,9 @@ export class GitBackend {
     const { stdout } = await runGit(cwd, [
       'log', '--all', '--no-color', '--date-order',
       `--format=${sep}%H${sep}%h${sep}%an${sep}%aI${sep}%cr${sep}%d${sep}%P${sep}%s`,
-      '-n', String(n),
+      // Ask for one extra row: "exactly n" used to be reported as truncated
+      // even when the history ended there.
+      '-n', String(n + 1),
     ], { signal })
     const commits: GitGraphCommit[] = []
     for (const line of stdout.split('\n')) {
@@ -801,10 +914,38 @@ export class GitBackend {
         subject: subject.trim(),
       })
     }
-    return { commits, truncated: commits.length >= n }
+    return { commits: commits.slice(0, n), truncated: commits.length > n }
   }
 
-  /** Push the current branch; a branch without upstream gets `-u origin <branch>`. */
+  /**
+   * Remote to push to: the current branch's configured remote, else the only
+   * remote, else `origin`. A hard-coded `origin` failed outright in repos whose
+   * branches track `upstream` or another remote.
+   */
+  private async preferredRemote(cwd: string, signal?: AbortSignal): Promise<string> {
+    try {
+      const { stdout: current } = await runGit(cwd, ['branch', '--show-current'], { signal })
+      const branch = current.trim()
+      if (branch !== '') {
+        const { stdout } = await runGit(cwd, ['config', '--get', `branch.${branch}.remote`], { signal })
+        const remote = stdout.trim()
+        if (remote !== '' && remote !== '.') return remote
+      }
+    } catch {
+      // No branch / no config entry: fall through to the remote list.
+    }
+    try {
+      const { stdout } = await runGit(cwd, ['remote'], { signal })
+      const remotes = stdout.split('\n').map(line => line.trim()).filter(line => line !== '')
+      if (remotes.includes('origin')) return 'origin'
+      if (remotes.length === 1 && remotes[0] !== undefined) return remotes[0]
+    } catch {
+      // No remotes: keep the historical name so git reports the real error.
+    }
+    return 'origin'
+  }
+
+  /** Push the current branch; a branch without upstream gets `-u <remote> <branch>`. */
   async push(cwd: string, signal?: AbortSignal): Promise<void> {
     let branch = ''
     try {
@@ -823,7 +964,8 @@ export class GitBackend {
     if (hasUpstream || branch === '') {
       await runGit(cwd, ['push'], { signal })
     } else {
-      await runGit(cwd, ['push', '-u', 'origin', branch], { signal })
+      const remote = await this.preferredRemote(cwd, signal)
+      await runGit(cwd, ['push', '-u', remote, branch], { signal })
     }
   }
 
@@ -838,7 +980,7 @@ export class GitBackend {
 
   /** Switch to an existing branch (git switch, falling back to checkout). */
   async checkout(cwd: string, branch: string, signal?: AbortSignal): Promise<void> {
-    if (!isValidBranchName(branch)) throw new Error('invalid branch name')
+    if (!isValidBranchName(branch)) throw inputError('invalid branch name')
     try {
       await runGit(cwd, ['switch', branch], { signal })
     } catch (error) {
@@ -859,10 +1001,10 @@ export class GitBackend {
     pushRemote: boolean,
     signal?: AbortSignal,
   ): Promise<void> {
-    if (!isValidBranchName(name)) throw new Error('invalid branch name')
+    if (!isValidBranchName(name)) throw inputError('invalid branch name')
     const args = ['switch', '-c', name]
     if (base !== undefined && base !== '') {
-      if (!isValidBranchName(base)) throw new Error('invalid base branch name')
+      if (!isValidBranchName(base)) throw inputError('invalid base branch name')
       args.push(base)
     }
     try {
@@ -872,7 +1014,8 @@ export class GitBackend {
       await runGit(cwd, ['checkout', '-b', name, ...(base !== undefined && base !== '' ? [base] : [])], { signal })
     }
     if (pushRemote) {
-      await runGit(cwd, ['push', '-u', 'origin', name], { signal })
+      const remote = await this.preferredRemote(cwd, signal)
+      await runGit(cwd, ['push', '-u', remote, name], { signal })
     }
   }
 }

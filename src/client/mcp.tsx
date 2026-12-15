@@ -21,9 +21,12 @@
  * @module dsh-ui-tweaks/client/mcp
  */
 
-import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import type { SettingsClient } from './index.tsx'
+import { requestJson } from './transport.ts'
+import { ToastView, useToast } from './toast.tsx'
+import { useSettingFlag } from './settings-flag.ts'
 
 /** Route matching the host half (src/mcp.ts). */
 const MCP_ROUTE = '/_dsh/ui-tweaks/mcp'
@@ -47,9 +50,6 @@ type McpLabelKey =
 
 type Translate = (key: McpLabelKey) => string
 
-interface ApiSuccess<T> { ok: true; value: T }
-interface ApiFailure { ok: false; error: { code: string; message: string } }
-
 interface McpServerView {
   id: string
   serverName: string
@@ -72,52 +72,15 @@ interface McpSnapshot {
   servers: McpServerView[]
 }
 
-/** Retryable-capable request failure: carries the HTTP status for the retry policy. */
-class McpRequestError extends Error {
-  constructor(message: string, readonly status: number, readonly code: string | undefined) {
-    super(message)
-    this.name = 'McpRequestError'
-  }
-}
-
 /**
- * Fetch one MCP route round trip, riding out the patch-reload window.
- *
  * Every MCP mutation (set-enabled / save / remove) rewrites the profile's
- * `cordis.patch.yml`, and the patch watcher hot-reloads the `web` node — the
- * same restart window the Settings route rides out with 502/503 retries
- * (`apiRequest` in index.tsx). Without the retry here, a toggle landing inside
- * that window surfaced the scary "restart DSH to load the plugin server code"
- * alert even though the patch write had already succeeded. Non-502/503 refusals
- * fail fast: replaying them unchanged can only fail again.
+ * `cordis.patch.yml`, and the patch watcher hot-reloads the `web` node this
+ * plugin injects — so the request must ride out that restart window, or a
+ * toggle landing inside it surfaced "restart DSH" even though the patch write
+ * had already succeeded. All three actions are idempotent, so replay is safe.
  */
-async function mcpRequest<T>(init?: RequestInit): Promise<T> {
-  let lastError: unknown
-  for (let attempt = 1; attempt <= 6; attempt += 1) {
-    try {
-      const response = await fetch(MCP_ROUTE, { credentials: 'same-origin', ...init })
-      let body: ApiSuccess<T> | ApiFailure | undefined
-      try {
-        body = await response.json() as ApiSuccess<T> | ApiFailure
-      } catch {
-        body = undefined
-      }
-      if (response.ok && body !== undefined && body.ok) return body.value
-      const failure = body as ApiFailure | undefined
-      const message = body === undefined
-        ? `MCP route unavailable (HTTP ${response.status}; restart DSH to load the plugin server code)`
-        : failure?.error?.message ?? `UI Tweaks MCP request failed with HTTP ${response.status}`
-      const error = new McpRequestError(message, response.status, failure?.error?.code)
-      if (response.status !== 502 && response.status !== 503) throw error
-      lastError = error
-    } catch (error) {
-      if (error instanceof McpRequestError) throw error
-      // Transport-level failures (network, non-JSON body) are worth a retry.
-      lastError = error
-    }
-    if (attempt < 6) await new Promise((resolve) => { setTimeout(resolve, attempt * 250) })
-  }
-  throw lastError ?? new Error('UI Tweaks MCP request failed')
+function mcpRequest<T>(init?: RequestInit): Promise<T> {
+  return requestJson<T>(MCP_ROUTE, init, { retryOnRestart: true })
 }
 
 /** Split a textarea into one trimmed entry per non-empty line. */
@@ -235,10 +198,10 @@ function KeyValueEditor(props: {
 
 export const MCP_CSS = `.dut-mcp{display:grid;gap:14px;width:100%;max-width:820px;padding:4px 2px 36px}
 .dut-mcp-shell{overflow:hidden}
-.dut-mcp-head{display:flex;align-items:flex-start;gap:16px;padding:20px 20px 16px;border-bottom:1px solid var(--dsw-alias-border-l1)}
+.dut-mcp-head{display:flex;align-items:center;gap:14px;padding:18px 20px 16px;border-bottom:1px solid var(--dsw-alias-border-l1)}
 .dut-mcp-heading{display:grid;gap:6px;flex:1;min-width:0}
 .dut-mcp-titleline{display:flex;align-items:center;gap:8px;flex-wrap:wrap;min-width:0}
-.dut-mcp-head h2{margin:0;font-size:17px;line-height:1.3;font-weight:650;letter-spacing:-.015em;color:var(--dsw-alias-label-primary)}
+.dut-mcp-head h2{margin:0;font-size:18px;line-height:1.3;font-weight:650;letter-spacing:-.015em;color:var(--dsw-alias-label-primary)}
 .dut-mcp-desc{margin:0;font-size:12px;line-height:1.55;color:var(--dsw-alias-label-tertiary)}
 .dut-mcp-count{display:inline-flex;align-items:center;height:22px;padding:0 9px;border-radius:999px;font-size:11px;white-space:nowrap;color:var(--dsw-alias-label-secondary);background:var(--dsw-alias-bg-layer-1);border:1px solid var(--dsw-alias-border-l1)}
 .dut-mcp-count.dut-mcp-count-ok{color:var(--dsw-alias-state-success-primary);background:color-mix(in srgb,var(--dsw-alias-state-success-primary) 11%,transparent);border-color:transparent}
@@ -354,23 +317,30 @@ export interface McpSectionProps {
 }
 
 export function McpSection({ controller, t }: McpSectionProps) {
-  const settingsState = useSyncExternalStore(controller.subscribe, controller.getSnapshot, controller.getSnapshot)
-  const enabled = settingsState.value?.mcpManagerEnabled === true
+  const enabled = useSettingFlag(controller, 'mcpManagerEnabled')
   const [servers, setServers] = useState<McpServerView[] | null>(null)
   const [busy, setBusy] = useState<string | null>(null)
   const [confirmId, setConfirmId] = useState<string | null>(null)
-  const [error, setError] = useState<string | null>(null)
-  const [notice, setNotice] = useState<string | null>(null)
+  const toast = useToast()
+  /** Panel-level feedback goes to the fixed toast — not a layout row. */
+  const setError = (text: string | null): void => { if (text !== null) toast.show('err', text) }
+  const setNotice = (text: string | null): void => { if (text !== null) toast.show('ok', text) }
   const [editing, setEditing] = useState<McpServerView | 'new' | null>(null)
   /** Rows with an in-flight enable / disable / remove, held from the click
    * until the poll observes a terminal status. The patch write, the loader
    * reload and the MCP spawn all happen asynchronously (seconds), so without
    * this marker the row looks untouched right after a click. */
   const [pendingIds, setPendingIds] = useState<ReadonlySet<string>>(() => new Set())
-  const generation = useMemo(() => ({ current: 0 }), [])
+  const generation = useRef(0)
   /** Per-row poll tokens: a new action on one row supersedes its own older
    * poll instead of both polling for the full attempt budget. */
-  const pollSeq = useMemo(() => new Map<string, number>(), [])
+  const pollSeq = useRef(new Map<string, number>())
+  /** Poll chains stop scheduling work once this component unmounts. */
+  const alive = useRef(true)
+  useEffect(() => {
+    alive.current = true
+    return () => { alive.current = false }
+  }, [])
 
   const setPending = (id: string, on: boolean): void => {
     setPendingIds(current => {
@@ -439,27 +409,39 @@ export function McpSection({ controller, t }: McpSectionProps) {
    * supersedes any older poll for the same row, the delay backs off 500ms→2s,
    * and the pending marker clears when the poll settles (either way). */
   const pollAfter = (id: string | null, stop: (servers: McpServerView[]) => boolean, attempts = 12, interval = 500): void => {
-    const token = (pollSeq.get(id ?? '*') ?? 0) + 1
-    pollSeq.set(id ?? '*', token)
-    const superseded = (): boolean => (pollSeq.get(id ?? '*') ?? 0) !== token
+    const slot = id ?? '*'
+    const token = (pollSeq.current.get(slot) ?? 0) + 1
+    pollSeq.current.set(slot, token)
+    const superseded = (): boolean => (pollSeq.current.get(slot) ?? 0) !== token
     const settle = (): void => { if (id !== null) setPending(id, false) }
+    const later = (delay: number, fn: () => void): void => {
+      window.setTimeout(() => { if (alive.current) fn() }, delay)
+    }
     let left = attempts
     let delay = interval
     const tick = (): void => {
       const gen = ++generation.current
-      void mcpRequest<McpSnapshot>().then((snapshot) => {
-        if (gen !== generation.current || superseded()) return
-        setServers(snapshot.servers)
+      /**
+       * Advance one step of the chain. A snapshot that lost the race with a
+       * newer request (another row's tick, a manual load) is NOT applied, but
+       * the chain must still run to completion: it owns this row's pending
+       * marker, and bailing out here left the row disabled forever.
+       */
+      const advance = (next: McpServerView[] | null): void => {
         left -= 1
-        if (left <= 0 || stop(snapshot.servers)) { settle(); return }
+        const fresh = next !== null && gen === generation.current
+        if (fresh) setServers(next)
+        if (left <= 0 || (fresh && next !== null && stop(next))) { settle(); return }
         delay = Math.min(delay * 2, 2000)
-        window.setTimeout(tick, delay)
+        later(delay, tick)
+      }
+      void mcpRequest<McpSnapshot>().then((snapshot) => {
+        // A newer action on this row owns it now.
+        if (superseded()) return
+        advance(snapshot.servers)
       }).catch(() => {
         if (superseded()) return
-        left -= 1
-        if (left <= 0) { settle(); return }
-        delay = Math.min(delay * 2, 2000)
-        window.setTimeout(tick, delay)
+        advance(null)
       })
     }
     tick()
@@ -499,6 +481,7 @@ export function McpSection({ controller, t }: McpSectionProps) {
   if (!enabled) {
     return (
       <div className="dut-mcp">
+        <ToastView toast={toast.toast} />
         <div className="dut-panel dut-mcp-off">
           <p>{t('mcpDisabledHint')}</p>
           <div>
@@ -516,7 +499,8 @@ export function McpSection({ controller, t }: McpSectionProps) {
   return (
     <div className="dut-mcp">
       <div className="dut-panel dut-mcp-shell">
-        <div className="dut-mcp-head">
+        <div className="dut-mcp-head dut-hero-tint">
+          <span className="dut-hero-logo" aria-hidden="true">🔌</span>
           <div className="dut-mcp-heading">
             <div className="dut-mcp-titleline">
               <h2>{t('mcpTitle')}</h2>
@@ -526,8 +510,7 @@ export function McpSection({ controller, t }: McpSectionProps) {
           </div>
           <button type="button" className="dut-mcp-add" onClick={() => { setEditing('new') }}>+ {t('mcpAdd')}</button>
         </div>
-        {error !== null ? <div className="dut-mcp-alert">{error}</div> : null}
-        {notice !== null ? <div className="dut-mcp-notice">{notice}</div> : null}
+        <ToastView toast={toast.toast} />
         <div className="dut-mcp-body">
           {servers === null ? (
             <div className="dut-mcp-empty">{t('loading')}</div>

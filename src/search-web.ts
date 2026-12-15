@@ -14,7 +14,7 @@
  * @module dsh-ui-tweaks/search-web
  */
 
-import { mkdir, readFile, rename, writeFile } from 'node:fs/promises'
+import { mkdir, readFile } from 'node:fs/promises'
 import { homedir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -24,7 +24,8 @@ import type { Context } from '@deepseek-ai/cordis'
 // Type-only import activates the webServer Context declaration.
 import type {} from '@deepseek-ai/dsh-host-webserver'
 import { createSearchProvider, ENGINE_ORDER, SEARCH_PROVIDER_ID, type SearchEngineId } from './search.ts'
-import { isRecord, json, messageOf, readJson, requestError, sameOriginPost } from './web.ts'
+import { isRecord, json, messageOf, readJson, requestError, requestFailure, sameOriginPost } from './web.ts'
+import { loadPatchDocument, withFileLock, writeFileAtomic } from './patch-file.ts'
 
 /** Exact route used by the browser search settings page. */
 export const SEARCH_ROUTE = '/_dsh/ui-tweaks/search'
@@ -71,12 +72,20 @@ function credentialsPath(): string {
 
 /** Read the credentials document; an absent file yields an empty document. */
 async function readCredentials(): Promise<Document> {
+  let text: string
   try {
-    return parseDocument(await readFile(credentialsPath(), 'utf8'), { keepSourceTokens: false })
+    text = await readFile(credentialsPath(), 'utf8')
   } catch (error) {
     if (error instanceof Error && 'code' in error && (error as NodeJS.ErrnoException).code === 'ENOENT') return new Document({})
     throw error
   }
+  const doc = parseDocument(text, { keepSourceTokens: false })
+  if (doc.errors.length > 0) {
+    // Writing back a partially-parsed document would drop whatever the parser
+    // could not represent — refuse instead of corrupting the credentials file.
+    throw new Error(`credentials file is not valid YAML (${doc.errors.length} error(s)); refusing to modify it: ${doc.errors[0]?.message ?? 'unknown error'}`)
+  }
+  return doc
 }
 
 /** Parse one credentials entry; non-string scalars are treated as absent. */
@@ -85,13 +94,18 @@ function hasKey(doc: Document, envName: string): boolean {
   return typeof value === 'string' && value.trim().length > 0
 }
 
-/** Atomically persist the document: tmp file + rename, like the MCP manager. */
-async function writeCredentials(doc: Document): Promise<void> {
+/**
+ * Serialized read-modify-write of the credentials document. `mutate` may
+ * return `false` to skip the write when nothing changed.
+ */
+async function updateCredentials(mutate: (doc: Document) => boolean | void): Promise<void> {
   const target = credentialsPath()
   await mkdir(dirname(target), { recursive: true })
-  const tmp = `${target}.tmp`
-  await writeFile(tmp, doc.toString({ lineWidth: 0 }), 'utf8')
-  await rename(tmp, target)
+  await withFileLock(target, async () => {
+    const doc = await readCredentials()
+    if (mutate(doc) === false) return
+    await writeFileAtomic(target, doc.toString({ lineWidth: 0 }))
+  })
 }
 
 export class SearchBackend {
@@ -149,20 +163,30 @@ export class SearchBackend {
    */
   async syncSearchPatch(enabled: boolean): Promise<void> {
     const path = this.patchFilePath()
-    let doc: Document
-    try {
-      doc = parseDocument(await readFile(path, 'utf8'))
-    } catch (error) {
-      if (error instanceof Error && 'code' in error && (error as NodeJS.ErrnoException).code === 'ENOENT') {
-        doc = new Document([])
-      } else {
-        throw new Error(`failed to read profile patch file: ${messageOf(error)}`)
+    // The MCP manager edits the same file. Serialize read-modify-write and
+    // refuse a malformed patch instead of "repairing" it into an empty one.
+    await withFileLock(path, async () => {
+      const doc = await loadPatchDocument(path)
+      if (!this.applySearchProvider(doc, enabled)) return
+      try {
+        await writeFileAtomic(path, doc.toString())
+      } catch (error) {
+        throw new Error(`failed to write profile patch file: ${messageOf(error)}`)
       }
-    }
-    if (!(doc.contents instanceof YAMLSeq) || doc.contents.items.length === 0) {
-      doc.contents = doc.createNode([])
-    }
+      this.ctx.logger.info('dsh-ui-tweaks: web searchProvider %s (searchEnabled=%s)', enabled ? 'activated' : 'removed', String(enabled))
+    })
+  }
+
+  /**
+   * Apply the search-provider override to `doc` in place.
+   * @returns true when the document changed and needs writing; false when it
+   *   already matches the requested state.
+   */
+  private applySearchProvider(doc: Document, enabled: boolean): boolean {
     const contents = doc.contents
+    if (!(contents instanceof YAMLSeq)) {
+      throw new Error('profile patch file top-level value is not a YAML sequence')
+    }
     // IMPORTANT: `- id: web` is a TOP-LEVEL config-override patch (it patches
     // the existing web node's config), NOT an insert-section entry — nesting
     // it inside `- insert:` would be read as a duplicate loader insert.
@@ -196,7 +220,7 @@ export class SearchBackend {
       const config = webEntry?.get('config')
       return config instanceof YAMLMap && config.get('searchProvider', false) === SearchBackend.PROVIDER_ID
     })()
-    if (hasProvider === enabled) return
+    if (hasProvider === enabled) return false
     if (enabled) {
       if (webEntry === undefined) {
         webEntry = doc.createNode({ id: 'web', config: { searchProvider: SearchBackend.PROVIDER_ID, fetchProvider: 'http' } }) as YAMLMap
@@ -233,10 +257,7 @@ export class SearchBackend {
         }
       }
     }
-    const tmp = `${path}.${process.pid}.tmp`
-    await writeFile(tmp, doc.toString(), 'utf8')
-    await rename(tmp, path)
-    this.ctx.logger.info('dsh-ui-tweaks: web searchProvider %s (searchEnabled=%s)', enabled ? 'activated' : 'removed', String(enabled))
+    return true
   }
 
   private async snapshot(): Promise<SearchKeysSnapshot> {
@@ -249,25 +270,30 @@ export class SearchBackend {
 
   private async saveKey(engine: EngineKey, value: string): Promise<void> {
     const trimmed = value.trim()
-    if (trimmed.length === 0) throw new Error('key value must not be empty')
-    if (trimmed.length > 4096) throw new Error('key value is too long')
-    const doc = await readCredentials()
-    let refs = doc.get(REFS_SECTION)
-    if (refs === undefined || refs === null || typeof refs !== 'object' || typeof (refs as { set?: unknown }).set !== 'function') {
-      refs = doc.createNode({})
-      doc.set(REFS_SECTION, refs)
+    if (trimmed.length === 0) throw new TypeError('key value must not be empty')
+    if (trimmed.length > 4096) throw new TypeError('key value is too long')
+    // The key ends up as an HTTP header value: a line break or other control
+    // character would make every request using it throw instead of search.
+    if (/[\u0000-\u001f\u007f]/u.test(trimmed)) {
+      throw new TypeError('key value must not contain control characters')
     }
-    ;(refs as { set(name: string, value: string): void }).set(KEY_ENV_NAMES[engine], trimmed)
-    await writeCredentials(doc)
+    await updateCredentials((doc) => {
+      let refs = doc.get(REFS_SECTION)
+      if (refs === undefined || refs === null || typeof refs !== 'object' || typeof (refs as { set?: unknown }).set !== 'function') {
+        refs = doc.createNode({})
+        doc.set(REFS_SECTION, refs)
+      }
+      ;(refs as { set(name: string, value: string): void }).set(KEY_ENV_NAMES[engine], trimmed)
+    })
     this.ctx.logger.info('dsh-ui-tweaks: %s updated in the credentials center', KEY_ENV_NAMES[engine])
   }
 
   private async clearKey(engine: EngineKey): Promise<void> {
-    const doc = await readCredentials()
-    if (doc.hasIn([REFS_SECTION, KEY_ENV_NAMES[engine]])) {
+    await updateCredentials((doc) => {
+      if (!doc.hasIn([REFS_SECTION, KEY_ENV_NAMES[engine]])) return false
       doc.deleteIn([REFS_SECTION, KEY_ENV_NAMES[engine]])
-      await writeCredentials(doc)
-    }
+      return true
+    })
   }
 
   /** Return one stored key for the explicit reveal action; never included in list snapshots. */
@@ -351,7 +377,7 @@ export class SearchBackend {
       json(res, 200, { ok: true, value: await this.snapshot() })
     } catch (error) {
       this.ctx.logger.warn('dsh-ui-tweaks search key mutation failed: %s', messageOf(error))
-      requestError(res, 400, 'search-rejected', messageOf(error))
+      requestFailure(res, error)
     }
   }
 }

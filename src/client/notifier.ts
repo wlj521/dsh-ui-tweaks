@@ -175,6 +175,18 @@ const COOLDOWN_MS = 2000
 const COMPLETE_RENOTIFY_MS = 30000
 /** Title-flash blink period. */
 const FLASH_INTERVAL_MS = 900
+/**
+ * Shape of a title THIS module wrote (`(3) 🔔 Session`). Anything else is the
+ * host's own title, which may change while we blink (session rename, streaming
+ * counter) and must become the new restore base — restoring a snapshot taken
+ * when the flash started used to yank the title back to a stale session name.
+ */
+const OUR_TITLE_PATTERN = /^\(\d+\) (?:\u{1F514} )?/u
+
+/** Strip our flash decoration from a title, when present. */
+function withoutFlashDecoration(title: string): string {
+  return OUR_TITLE_PATTERN.test(title) ? title.replace(OUR_TITLE_PATTERN, '') : title
+}
 
 /**
  * `NotificationOptions` plus Chrome's `renotify` (re-alert on tag replace).
@@ -200,7 +212,8 @@ function fill(template: string, title: string, error: string | undefined): strin
 export function requestNotifyPermission(): void {
   try {
     if (typeof Notification === 'undefined') return
-    if (Notification.permission === 'default') void Notification.requestPermission()
+    // Safari rejects instead of resolving when the prompt is unavailable.
+    if (Notification.permission === 'default') void Notification.requestPermission().catch(() => undefined)
   } catch {
     // Notifications unsupported — the other channels carry on.
   }
@@ -215,27 +228,47 @@ export function requestNotifyPermission(): void {
  */
 let previewBlinkTimer: number | undefined
 let previewStopTimer: number | undefined
+/** Title the running preview restores to; `null` while no preview is active. */
+let previewBase: string | null = null
 
 export function previewTitleFlash(durationMs = 6000): void {
-  // Restart cleanly on rapid re-clicks.
-  if (previewBlinkTimer !== undefined) window.clearInterval(previewBlinkTimer)
-  if (previewStopTimer !== undefined) window.clearTimeout(previewStopTimer)
-  const base = document.title
+  // Restart cleanly on rapid re-clicks, restoring the title before re-basing.
+  stopNotifierPreview()
+  previewBase = withoutFlashDecoration(document.title)
   let tick = false
   const blink = (): void => {
+    // Follow the host if it repainted its own title while we blink.
+    if (previewBase !== null && !OUR_TITLE_PATTERN.test(document.title)) previewBase = document.title
     tick = !tick
+    const base = previewBase ?? ''
     document.title = tick ? `(1) 🔔 ${base}` : `(1) ${base}`
   }
   blink()
   previewBlinkTimer = window.setInterval(blink, FLASH_INTERVAL_MS)
   previewStopTimer = window.setTimeout(() => {
-    if (previewBlinkTimer !== undefined) {
-      window.clearInterval(previewBlinkTimer)
-      previewBlinkTimer = undefined
-    }
     previewStopTimer = undefined
-    document.title = base
+    stopNotifierPreview()
   }, durationMs)
+}
+
+/**
+ * Stop the settings "test" preview: clear its timers and put the host title
+ * back. Exported because the timers are module-level — a plugin hot reload
+ * used to leave a preview blinking over a title nobody would ever restore.
+ */
+export function stopNotifierPreview(): void {
+  if (previewBlinkTimer !== undefined) {
+    window.clearInterval(previewBlinkTimer)
+    previewBlinkTimer = undefined
+  }
+  if (previewStopTimer !== undefined) {
+    window.clearTimeout(previewStopTimer)
+    previewStopTimer = undefined
+  }
+  if (previewBase !== null) {
+    if (OUR_TITLE_PATTERN.test(document.title)) document.title = previewBase
+    previewBase = null
+  }
 }
 
 /**
@@ -247,7 +280,11 @@ export function previewTitleFlash(durationMs = 6000): void {
 export function previewAlerts(channels: NotifierChannels, text: NotifierText): void {
   requestNotifyPermission()
   if (channels.titleFlash) previewTitleFlash()
-  if (channels.sound) playChime('down')
+  if (channels.sound) {
+    playChime('down')
+    // Preview is one-shot: don't keep a live AudioContext for the session.
+    scheduleAudioClose()
+  }
   if (!channels.systemNotification || typeof Notification === 'undefined') return
   if (Notification.permission !== 'granted') return
   try {
@@ -263,9 +300,48 @@ export function previewAlerts(channels: NotifierChannels, text: NotifierText): v
 // ---------------------------------------------------------------------------
 
 let audioCtx: AudioContext | undefined
+/** Pending close of a context that was created for a one-shot preview. */
+let audioCloseTimer: number | undefined
+
+/**
+ * Close a context created only for a preview. Chrome caps live AudioContexts
+ * (around six); every preview click used to leak one because only the notifier
+ * disposer closed it — and that disposer never runs while notifications are off.
+ */
+function scheduleAudioClose(delayMs = 900): void {
+  if (audioCloseTimer !== undefined) window.clearTimeout(audioCloseTimer)
+  audioCloseTimer = window.setTimeout(() => {
+    audioCloseTimer = undefined
+    const ctx = audioCtx
+    audioCtx = undefined
+    if (ctx !== undefined) void ctx.close().catch(() => undefined)
+  }, delayMs)
+}
+
+/**
+ * Release the module-level browser resources the notifier owns (preview timers
+ * and the chime context). Safe to call when nothing is active.
+ */
+export function disposeNotifierResources(): void {
+  stopNotifierPreview()
+  if (audioCloseTimer !== undefined) {
+    window.clearTimeout(audioCloseTimer)
+    audioCloseTimer = undefined
+  }
+  const ctx = audioCtx
+  audioCtx = undefined
+  if (ctx !== undefined) void ctx.close().catch(() => undefined)
+}
 
 function playChime(shape: 'up' | 'down'): void {
+  // A real sound cancels the pending close of a preview-only context.
+  if (audioCloseTimer !== undefined) {
+    window.clearTimeout(audioCloseTimer)
+    audioCloseTimer = undefined
+  }
   try {
+    // A teardown/reload may have closed it: recreate instead of staying silent.
+    if (audioCtx !== undefined && audioCtx.state === 'closed') audioCtx = undefined
     audioCtx ??= new AudioContext()
     const ctx = audioCtx
     // Sticky activation from earlier clicks usually suffices; resume is best effort.
@@ -326,9 +402,15 @@ export function installTaskNotifier(input: TaskNotifierInput): () => void {
   const visibleAndFocused = (): boolean => document.visibilityState === 'visible' && document.hasFocus()
 
   const startTitleFlash = (): void => {
-    if (flashTimer !== undefined) return
+    // Never flash a title the user is already looking at: `stopTitleFlash`
+    // only runs on a focus/visibilitychange event, and on an already-focused
+    // page that event never comes — the title would flash forever.
+    if (flashTimer !== undefined || visibleAndFocused()) return
     originalTitle = document.title
     flashTimer = window.setInterval(() => {
+      // The host repaints its own title (session rename, streaming counter);
+      // adopt that as the new base instead of restoring the flash-start value.
+      if (!OUR_TITLE_PATTERN.test(document.title)) originalTitle = document.title
       flashTick = !flashTick
       const base = originalTitle ?? ''
       document.title = flashTick ? `(${unread}) 🔔 ${base}` : `(${unread}) ${base}`
@@ -403,8 +485,10 @@ export function installTaskNotifier(input: TaskNotifierInput): () => void {
     if (last !== undefined && now - last < COOLDOWN_MS) return
     lastFired.set(cooldownKey, now)
 
-    unread += 1
-    if (channels.titleFlash) startTitleFlash()
+    if (channels.titleFlash) {
+      unread += 1
+      startTitleFlash()
+    }
     if (!channels.systemNotification && !channels.sound) return
 
     const heading = kind === 'complete'
@@ -498,6 +582,10 @@ export function installTaskNotifier(input: TaskNotifierInput): () => void {
     for (const id of watch.keys()) {
       if (!seen.has(id)) watch.delete(id)
     }
+    // A delivery while the page is visible+focused (notifyOnlyWhenHidden off)
+    // must not leave the title flashing: no focus/visibility event will ever
+    // arrive to clear it.
+    if (visibleAndFocused()) stopTitleFlash()
   }
 
   armBaseline()
@@ -512,9 +600,6 @@ export function installTaskNotifier(input: TaskNotifierInput): () => void {
     document.removeEventListener('visibilitychange', onVisibilityChange)
     watch.clear()
     lastFired.clear()
-    if (audioCtx !== undefined) {
-      void audioCtx.close().catch(() => {})
-      audioCtx = undefined
-    }
+    disposeNotifierResources()
   }
 }

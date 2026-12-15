@@ -52,11 +52,14 @@ import { DiffIcon } from './icons.tsx'
 import { ArchiveSection, installArchiveStyles } from './archive.tsx'
 import { SessionDeleteMenuItem, installSessionMenuStyles, SESSION_DELETE_MENU_ID, SESSION_DELETE_MENU_ORDER } from './session-menu.tsx'
 import { McpSection, installMcpStyles } from './mcp.tsx'
-import { SearchSection } from './search.tsx'
+import { installSearchStyles, SEARCH_ROUTE, SearchSection } from './search.tsx'
+import { installSelectMenuStyles } from './select-menu.tsx'
 import { PreciseCacheHitEntry } from './cachehit.tsx'
-import { installTaskNotifier, previewAlerts, requestNotifyPermission } from './notifier.ts'
+import { disposeNotifierResources, installTaskNotifier, previewAlerts, requestNotifyPermission } from './notifier.ts'
 import { NAV_ICON_KEYS, SectionNavIcon } from './nav-icons.tsx'
 import { isDesktopShell } from './shell.ts'
+import { RouteError, requestJson } from './transport.ts'
+import { ToastView, useToast } from './toast.tsx'
 
 const NS = 'ui-tweaks'
 const SETTINGS_ROUTE = '/_dsh/ui-tweaks/settings'
@@ -216,9 +219,6 @@ interface UITweaksSnapshot {
   value: TweaksValue
   revision: number
 }
-
-interface ApiSuccess<T> { ok: true; value: T }
-interface ApiFailure { ok: false; error: { code: string; message: string } }
 
 const en = {
   nav: 'UI Tweaks',
@@ -412,6 +412,7 @@ const en = {
   archiveCount: 'sessions',
   archiveUnavailable: 'Archive unavailable.',
   archiveLiveError: 'This session is running; close it before permanently deleting it.',
+  archiveSkipped: 'Deleted {deleted}; {count} could not be removed: {reason}',
   archiveDisabledHint: 'Archive management is off. Turn it on in 界面调整 (UI Tweaks) to restore or permanently delete archived sessions here.',
   archiveEnable: 'Enable archive management',
   archiveRestored: 'Restored.',
@@ -440,9 +441,11 @@ const en = {
   tagDelete: 'Delete Tag',
   tagCommitPlaceholder: 'Tag (optional)',
   branchCreate: 'Create',
-  diffView: 'Code diff',
+  diffView: 'File diff',
   diffOnly: 'Hunks',
   diffFull: 'Full file',
+  diffResizeFiles: 'Drag to resize the file list (double-click resets)',
+  diffResizeCommit: 'Drag to resize the commit area (double-click resets)',
   commitTitle: 'Commit changes',
   commitPlaceholder: 'Describe your changes…',
   commitHint: 'Committing stages the checked files (untracked included) and commits; unchecked files are excluded from this commit. “Commit & push” also pushes; a new branch gets an -u upstream.',
@@ -678,6 +681,7 @@ const zh: Record<LocaleKey, string> = {
   archiveCount: '个会话',
   archiveUnavailable: '归档暂不可用。',
   archiveLiveError: '该会话正在运行，无法彻底删除，请先关闭该会话。',
+  archiveSkipped: '已删除 {deleted} 个；{count} 个未能删除：{reason}',
   archiveDisabledHint: '归档管理尚未开启。在「界面调整」中开启“归档管理”后，可在此查看、恢复或彻底删除已归档会话。',
   archiveEnable: '开启归档管理',
   archiveRestored: '已恢复。',
@@ -706,9 +710,11 @@ const zh: Record<LocaleKey, string> = {
   tagDelete: '删除 Tag',
   tagCommitPlaceholder: 'Tag（可选）',
   branchCreate: '创建',
-  diffView: '代码差异',
+  diffView: '文件差异',
   diffOnly: '仅差异',
   diffFull: '完整文件',
+  diffResizeFiles: '拖动调整文件列表高度（双击复位）',
+  diffResizeCommit: '拖动调整提交区高度（双击复位）',
   commitTitle: '提交变更',
   commitPlaceholder: '描述你的改动…',
   commitHint: '提交会暂存勾选的文件（含未跟踪新文件）；取消勾选的文件将不包含在本次提交中。「提交并推送」提交后自动 push，新分支自动 -u 设上游。',
@@ -1037,6 +1043,10 @@ div[data-composer-card] svg [class*="fill"]{stroke:var(--dut-accent)}
 [data-conversation-scroll]{
   background-color:var(--dut-paper);
 }
+/* The selected Settings-section tab — the stock shell paints a barely-there
+   grey; brand-tint it so the selection reads clearly. Skin-only on purpose:
+   on the default theme the user has not opted into any host restyling. */
+[role="dialog"] nav button[aria-selected="true"],[role="dialog"] nav button[aria-current="true"]{background:color-mix(in srgb,var(--dsw-alias-state-business-primary) 12%,transparent);color:var(--dsw-alias-state-business-primary);font-weight:600}
 `
 
 /** Light/dark accent pair per particle colour. */
@@ -1139,20 +1149,23 @@ function runtimeStyleElement(id: string): HTMLStyleElement {
 }
 
 const BASE_CSS = `
-.dut-settings{display:grid;gap:8px;max-width:680px;padding:4px 2px 24px;color:var(--dsw-alias-label-primary)}
-.dut-settings-header{display:flex;align-items:flex-start;gap:10px;padding:2px 2px 0}
-.dut-logo{flex:none;display:grid;place-items:center;width:30px;height:30px;border-radius:9px;border:1px solid var(--dsw-alias-border-l1);background-image:linear-gradient(135deg,color-mix(in srgb,var(--dsw-alias-state-business-primary) 16%,transparent),transparent);font-size:15px;line-height:1}
-.dut-settings-header h2{font-size:16px;letter-spacing:-.01em;margin:0 0 2px}
-.dut-settings-header p{max-width:600px;margin:0;color:var(--dsw-alias-label-secondary);font-size:12px;line-height:1.45}
+.dut-settings{display:grid;gap:12px;max-width:680px;padding:4px 2px 24px;color:var(--dsw-alias-label-primary)}
+.dut-settings-header{display:flex;align-items:center;gap:14px;padding:16px 18px;border:1px solid var(--dsw-alias-border-l1);border-radius:16px;background:linear-gradient(135deg,color-mix(in srgb,var(--dsw-alias-state-business-primary) 10%,transparent),transparent 62%),var(--dsw-alias-bg-layer-1)}
+.dut-logo{flex:none;display:grid;place-items:center;width:38px;height:38px;border-radius:12px;border:1px solid color-mix(in srgb,var(--dsw-alias-state-business-primary) 24%,var(--dsw-alias-border-l1));background-image:linear-gradient(135deg,color-mix(in srgb,var(--dsw-alias-state-business-primary) 20%,transparent),transparent);font-size:19px;line-height:1}
+.dut-hero-logo{flex:none;display:grid;place-items:center;width:38px;height:38px;border-radius:12px;border:1px solid color-mix(in srgb,var(--dsw-alias-state-business-primary) 24%,var(--dsw-alias-border-l1));background-image:linear-gradient(135deg,color-mix(in srgb,var(--dsw-alias-state-business-primary) 20%,transparent),transparent);font-size:19px;line-height:1}
+.dut-hero-tint{background:linear-gradient(135deg,color-mix(in srgb,var(--dsw-alias-state-business-primary) 8%,transparent),transparent 62%)}
+.dut-settings-header h2{font-size:18px;letter-spacing:-.015em;margin:0 0 3px;font-weight:650}
+.dut-settings-header p{max-width:600px;margin:0;color:var(--dsw-alias-label-secondary);font-size:12.5px;line-height:1.55}
 .dut-panel{display:grid;gap:0;border:1px solid var(--dsw-alias-border-l1);border-radius:14px;background:var(--dsw-alias-bg-layer-1);box-shadow:var(--dsw-shadow-lv1);overflow:hidden}
-.dut-section-label{font-size:10.5px;font-weight:600;letter-spacing:.08em;text-transform:uppercase;color:var(--dsw-alias-label-tertiary);padding:9px 16px 4px}
-.dut-field{display:grid;gap:6px;padding:7px 16px 10px}
+.dut-section-label{display:flex;align-items:center;gap:7px;font-size:10.5px;font-weight:650;letter-spacing:.08em;text-transform:uppercase;color:var(--dsw-alias-label-tertiary);padding:13px 18px 6px}
+.dut-section-label::before{content:'';flex:none;width:3px;height:11px;border-radius:2px;background:color-mix(in srgb,var(--dsw-alias-state-business-primary) 70%,transparent)}
+.dut-field{display:grid;gap:6px;padding:12px 18px 12px;transition:background .15s ease}
 .dut-field+.dut-field{border-top:1px solid var(--dsw-alias-border-l1)}
 /* Two-column toggle grid: hairline dividers come from the 1px gap painting the
    panel's border color through; cells repaint the panel background above it. */
 .dut-grid{grid-template-columns:repeat(auto-fill,minmax(320px,1fr));gap:1px;background:var(--dsw-alias-border-l1)}
 .dut-grid>.dut-section-label{grid-column:1/-1;background:var(--dsw-alias-bg-layer-1)}
-.dut-grid .dut-field{background:var(--dsw-alias-bg-layer-1)}
+.dut-grid .dut-field{background:var(--dsw-alias-bg-layer-1);padding:10px 14px 12px}
 .dut-grid .dut-field+.dut-field{border-top:none}
 /* Subordinate rows (task-alert sub-toggles under the master switch): dimmed
    whole-row so the dependency reads at a glance; buttons disable separately. */
@@ -1161,10 +1174,13 @@ const BASE_CSS = `
    row and the section label span all columns); very narrow panels fall back
    to a single column so nothing squeezes. */
 .dut-grid.dut-grid-half{grid-template-columns:repeat(2,minmax(0,1fr))}
+.dut-grid-half .dut-field-top{flex-wrap:nowrap;gap:10px}
+.dut-grid-half .dut-field-top>.dut-label{min-width:0}
 .dut-grid .dut-field.dut-span-all{grid-column:1/-1}
 @media (max-width:640px){.dut-grid.dut-grid-half{grid-template-columns:minmax(0,1fr)}}
 .dut-field-top{display:flex;align-items:center;justify-content:space-between;gap:16px;flex-wrap:wrap}
 .dut-field-top>span{font-size:13.5px;font-weight:600}
+.dut-sr-only{position:absolute;width:1px;height:1px;margin:-1px;padding:0;overflow:hidden;clip-path:inset(50%);white-space:nowrap;border:0}
 .dut-label{display:inline-flex;align-items:center;gap:6px}
 .dut-hint{flex:none;display:inline-grid;place-items:center;width:15px;height:15px;border-radius:50%;border:1px solid var(--dsw-alias-border-l1);color:var(--dsw-alias-label-tertiary);font-size:9.5px;font-weight:600;font-style:normal;line-height:1;cursor:help;user-select:none;transition:color .15s ease,border-color .15s ease}
 .dut-hint:hover,.dut-hint:focus-visible{color:var(--dsw-alias-state-business-primary);border-color:var(--dsw-alias-state-business-primary)}
@@ -1186,10 +1202,10 @@ const BASE_CSS = `
 .dut-seg button.dut-seg-active:hover:not(:disabled){color:var(--dsw-alias-state-business-primary)}
 .dut-seg button:disabled{opacity:.45;cursor:default}
 .dut-swatches{display:inline-flex;gap:8px;flex-wrap:wrap;align-items:center}
-.dut-sw{width:26px;height:26px;box-sizing:border-box;border-radius:50%;border:1px solid var(--dsw-alias-border-l2);padding:3px;background:transparent;cursor:pointer;display:grid;place-items:center;transition:box-shadow .15s ease,border-color .15s ease,transform .1s ease}
+.dut-sw{width:28px;height:28px;box-sizing:border-box;border-radius:50%;border:1px solid var(--dsw-alias-border-l2);padding:3px;background:transparent;cursor:pointer;display:grid;place-items:center;transition:box-shadow .15s ease,border-color .15s ease,transform .12s ease}
 .dut-sw:active:not(:disabled){transform:scale(.94)}
-.dut-sw>span{position:relative;display:block;width:100%;height:100%;border-radius:50%}
-.dut-sw:hover:not(:disabled){border-color:var(--dsw-alias-label-tertiary)}
+.dut-sw>span{position:relative;display:block;width:100%;height:100%;border-radius:50%;box-shadow:inset 0 1px 1px rgba(255,255,255,.28),inset 0 -1px 2px rgba(0,0,0,.10)}
+.dut-sw:hover:not(:disabled){border-color:var(--dsw-alias-label-tertiary);transform:translateY(-1px)}
 /* Selected chip: a frame in the swatch's own colour (drawn inline, see
    swatchFrame) plus a white tick inside the dot. The rule below is only the
    fallback outline for a chip whose colour the caller could not resolve. */
@@ -1208,8 +1224,8 @@ const BASE_CSS = `
 /* The open wheel already shows its own frame once a custom colour is applied,
    so the "editing" outline is only for the rainbow state. */
 .dut-sw-wheel.open:not(.active){outline:1px solid var(--dsw-alias-state-business-primary);outline-offset:1px}
-.dut-hex{box-sizing:border-box;width:86px;height:26px;padding:0 8px;border:1px solid var(--dsw-alias-border-l1);border-radius:9px;background:var(--dsw-alias-bg-layer-2);color:inherit;font:inherit;font-size:12px;font-variant-numeric:tabular-nums}
-.dut-hex:focus{outline:none;border-color:var(--dsw-alias-state-business-primary)}
+.dut-hex{box-sizing:border-box;width:90px;height:28px;padding:0 9px;border:1px solid var(--dsw-alias-border-l1);border-radius:10px;background:var(--dsw-alias-bg-layer-2);color:inherit;font:inherit;font-size:12px;font-variant-numeric:tabular-nums;font-family:var(--dsw-font-markdown-code-block-font-family,Consolas,monospace)}
+.dut-hex:focus{outline:none;border-color:var(--dsw-alias-state-business-primary);box-shadow:0 0 0 2px color-mix(in srgb,var(--dsw-alias-state-business-primary) 14%,transparent)}
 .dut-hex.invalid{border-color:var(--dsw-alias-state-error-primary)}
 .dut-hex:disabled{opacity:.45}
 .dut-sw-clear{border:none;border-radius:7px;padding:4px 8px;background:transparent;color:var(--dsw-alias-label-secondary);font:inherit;font-size:11.5px;cursor:pointer;transition:background .15s ease,color .15s ease}
@@ -1218,36 +1234,43 @@ const BASE_CSS = `
 /* Colour wheel popover: body-portalled so the Settings panel's own scrolling
    cannot clip it, and laid out as one 12-column ramp so a colour is picked by
    eye rather than typed. */
-.dut-wheel{position:fixed;z-index:9999;display:grid;gap:10px;padding:12px;border:1px solid var(--dsw-alias-border-l2);border-radius:14px;background:var(--dsw-alias-bg-layer-1);box-shadow:0 18px 46px rgba(0,0,0,.22);animation:dut-fadein .12s ease}
-.dut-wheel-grid{display:grid;grid-template-columns:repeat(12,16px);gap:5px}
-.dut-wheel-chip{width:16px;height:16px;padding:0;border:1px solid rgba(0,0,0,.14);border-radius:4px;cursor:pointer;transition:transform .1s ease,box-shadow .15s ease}
-.dut-wheel-chip:hover{transform:scale(1.25)}
-.dut-wheel-chip.active{box-shadow:0 0 0 2px var(--dsw-alias-bg-layer-1),0 0 0 3px color-mix(in srgb,var(--dsw-alias-label-primary) 55%,transparent)}
-.dut-wheel-foot{display:flex;align-items:center;gap:8px;padding-top:8px;border-top:1px solid var(--dsw-alias-border-l1);font-size:11.5px;color:var(--dsw-alias-label-tertiary)}
-.dut-wheel-dot{flex:none;width:14px;height:14px;border-radius:50%;border:1px solid var(--dsw-alias-border-l2);background:transparent}
-.dut-wheel-hex{font-variant-numeric:tabular-nums;color:var(--dsw-alias-label-secondary)}
+.dut-wheel{position:fixed;z-index:9999;display:grid;gap:12px;padding:14px;border:1px solid var(--dsw-alias-border-l2);border-radius:16px;background:var(--dsw-alias-bg-layer-1);box-shadow:0 18px 46px rgba(0,0,0,.22);animation:dut-fadein .12s ease}
+.dut-wheel-head{display:flex;align-items:center;justify-content:space-between;font-size:12.5px;font-weight:600;color:var(--dsw-alias-label-primary)}
+.dut-wheel-grid{display:grid;grid-template-columns:repeat(12,20px);gap:4px}
+.dut-wheel-chip{width:20px;height:20px;padding:0;border:1px solid rgba(0,0,0,.12);border-radius:5px;cursor:pointer;transition:transform .1s ease,box-shadow .15s ease}
+.dut-wheel-chip:hover{transform:scale(1.22);z-index:1}
+.dut-wheel-chip:focus-visible{outline:2px solid var(--dsw-alias-state-business-primary);outline-offset:1px}
+.dut-wheel-chip.active{box-shadow:0 0 0 2px var(--dsw-alias-bg-layer-1),0 0 0 3px var(--dsw-alias-label-primary)}
+.dut-wheel-foot{display:flex;align-items:center;gap:10px;padding-top:10px;border-top:1px solid var(--dsw-alias-border-l1);font-size:11.5px;color:var(--dsw-alias-label-tertiary)}
+.dut-wheel-dot{flex:none;width:24px;height:24px;border-radius:50%;border:1px solid var(--dsw-alias-border-l2);background:transparent}
+.dut-wheel-hex{font-variant-numeric:tabular-nums;color:var(--dsw-alias-label-secondary);font-family:var(--dsw-font-markdown-code-block-font-family,Consolas,monospace);font-size:12px}
 .dut-wheel-actions{display:flex;gap:6px;margin-left:auto}
-.dut-wheel-btn{border:none;border-radius:8px;padding:5px 12px;background:transparent;color:var(--dsw-alias-label-secondary);font:inherit;font-size:11.5px;cursor:pointer;transition:background .15s ease,color .15s ease}
+.dut-wheel-btn{border:none;border-radius:9px;padding:6px 14px;background:transparent;color:var(--dsw-alias-label-secondary);font:inherit;font-size:11.5px;cursor:pointer;transition:background .15s ease,color .15s ease}
 .dut-wheel-btn:hover:not(:disabled){background:var(--dsw-alias-interactive-bg-hover);color:var(--dsw-alias-label-primary)}
 .dut-wheel-btn.dut-wheel-apply{background:color-mix(in srgb,var(--dsw-alias-state-business-primary) 14%,transparent);color:var(--dsw-alias-state-business-primary);font-weight:600}
 .dut-wheel-btn.dut-wheel-apply:hover:not(:disabled){background:color-mix(in srgb,var(--dsw-alias-state-business-primary) 22%,transparent);color:var(--dsw-alias-state-business-primary)}
 .dut-wheel-btn:disabled{opacity:.45;cursor:default}
-.dut-wheel-native{appearance:none;-webkit-appearance:none;box-sizing:border-box;width:20px;height:20px;padding:0;border:1px solid var(--dsw-alias-border-l2);border-radius:50%;background:transparent;cursor:pointer}
+.dut-wheel-native{appearance:none;-webkit-appearance:none;box-sizing:border-box;width:24px;height:24px;padding:0;border:1px solid var(--dsw-alias-border-l2);border-radius:50%;background:transparent;cursor:pointer}
 .dut-wheel-native::-webkit-color-swatch-wrapper{padding:0}
 .dut-wheel-native::-webkit-color-swatch{border:none;border-radius:50%}
 .dut-text-input{height:28px;width:110px;padding:0 10px;border:1px solid var(--dsw-alias-border-l1);border-radius:9px;background:var(--dsw-alias-bg-layer-2);color:inherit;font:inherit;font-size:12.5px}
 .dut-text-input:focus-visible{outline:2px solid var(--dsw-alias-state-business-primary);outline-offset:1px}
 .dut-text-input:disabled{opacity:.45}
 .dut-note{padding:8px 16px 12px;font-size:11.5px;line-height:1.55;color:var(--dsw-alias-label-tertiary)}
-/* The selected Settings-section tab — the stock shell paints a barely-there
-   grey; brand-tint it so the selection reads clearly (and in the README shot). */
-[role="dialog"] nav button[aria-selected="true"],[role="dialog"] nav button[aria-current="true"]{background:color-mix(in srgb,var(--dsw-alias-state-business-primary) 12%,transparent);color:var(--dsw-alias-state-business-primary);font-weight:600}
 .dut-btn{display:inline-flex;align-items:center;height:26px;padding:0 12px;border-radius:999px;border:1px solid var(--dsw-alias-border-l1);background:transparent;color:var(--dsw-alias-label-secondary);font:inherit;font-size:11.5px;cursor:pointer;transition:background .15s ease,color .15s ease,border-color .15s ease}
 .dut-btn:hover{background:var(--dsw-alias-interactive-bg-hover);color:var(--dsw-alias-label-primary)}
 .dut-btn.dut-btn-active{background:color-mix(in srgb,var(--dsw-alias-state-business-primary) 12%,transparent);border-color:color-mix(in srgb,var(--dsw-alias-state-business-primary) 45%,transparent);color:var(--dsw-alias-state-business-primary)}
 .dut-btn.dut-btn-active:hover{background:color-mix(in srgb,var(--dsw-alias-state-business-primary) 18%,transparent);color:var(--dsw-alias-state-business-primary)}
 .dut-btn:disabled{opacity:.4;cursor:default}
-.dut-status{justify-self:start;font-size:11.5px;padding:3px 10px;border-radius:999px;background:color-mix(in srgb,var(--dsw-alias-state-success-primary) 12%,transparent);color:var(--dsw-alias-state-success-primary);animation:dut-fadein .18s ease}
+/* Toast: a fixed body-portalled layer — showing it never moves the layout. */
+.dut-toast-region{position:fixed;left:50%;bottom:28px;transform:translateX(-50%);z-index:9999;display:flex;justify-content:center;max-width:min(560px,calc(100vw - 48px));pointer-events:none}
+.dut-toast{display:inline-flex;align-items:center;gap:8px;max-width:100%;padding:9px 18px;border-radius:999px;font-size:12.5px;font-weight:550;line-height:1.5;text-align:left;color:var(--dsw-alias-label-primary);background:var(--dsw-alias-bg-layer-1);border:1px solid var(--dsw-alias-border-l1);box-shadow:0 8px 24px rgba(0,0,0,.16);animation:dut-toast-in .22s cubic-bezier(.2,.7,.3,1)}
+.dut-toast::before{content:'';flex:none;width:6px;height:6px;border-radius:50%;background:currentColor}
+.dut-toast-ok{color:var(--dsw-alias-state-success-primary);border-color:color-mix(in srgb,var(--dsw-alias-state-success-primary) 40%,transparent)}
+.dut-toast-err{color:var(--dsw-alias-state-error-primary);border-color:color-mix(in srgb,var(--dsw-alias-state-error-primary) 40%,transparent);border-radius:14px}
+@keyframes dut-toast-in{from{opacity:0;transform:translateY(8px) scale(.97)}to{opacity:1;transform:none}}
+@media (prefers-reduced-motion:reduce){.dut-toast{animation:none}}
+.dut-field:hover{background:color-mix(in srgb,var(--dsw-alias-interactive-bg-hover) 55%,transparent)}
 @keyframes dut-fadein{from{opacity:0;transform:translateY(-2px)}to{opacity:1;transform:none}}
 .dut-loading{padding:16px;border-radius:12px;background:var(--dsw-alias-bg-layer-2);font-size:12px;color:var(--dsw-alias-label-secondary)}
 .dut-alert{padding:10px 12px;border-radius:10px;font-size:12px;line-height:1.5}
@@ -1267,49 +1290,14 @@ function installBaseStyles(): () => void {
   return () => { style.remove() }
 }
 
-/** Route failure that keeps the HTTP status so callers can react to a 409. */
-class ApiRequestError extends Error {
-  constructor(
-    message: string,
-    readonly status: number,
-    readonly code: string | undefined,
-  ) {
-    super(message)
-    this.name = 'ApiRequestError'
-  }
-}
-
 /**
- * Settings requests retry briefly on 502/503: writing the profile patch
- * hot-reloads the `web` node and restarts this plugin for a moment (it
- * injects `web`), so a toggle click can land inside that window. The retry
- * rides it out instead of surfacing "settings unavailable". Every other
- * refusal — 409 included — fails fast: replaying it unchanged can only fail
- * again, and the write path owns the conflict recovery.
+ * Settings requests ride out the restart a profile-patch write triggers: the
+ * patch watcher reloads the `web` node this plugin injects, so a toggle click
+ * can land inside that window. A 409 keeps failing fast — `RouteError.status`
+ * is what the write path below uses to adopt the new revision and replay once.
  */
-async function apiRequest<T>(init?: RequestInit): Promise<T> {
-  let lastError: unknown
-  for (let attempt = 1; attempt <= 6; attempt++) {
-    try {
-      const response = await fetch(SETTINGS_ROUTE, { credentials: 'same-origin', ...init })
-      const body = await response.json() as ApiSuccess<T> | ApiFailure
-      if (response.ok && body.ok) return body.value
-      const failure = body as ApiFailure
-      const error = new ApiRequestError(
-        failure.error?.message ?? `UI Tweaks request failed with HTTP ${response.status}`,
-        response.status,
-        failure.error?.code,
-      )
-      if (error.status !== 502 && error.status !== 503) throw error
-      lastError = error
-    } catch (error) {
-      if (error instanceof ApiRequestError) throw error
-      // Transport-level failures (network, non-JSON body) are worth a retry.
-      lastError = error
-    }
-    if (attempt < 6) await new Promise((resolve) => setTimeout(resolve, attempt * 250))
-  }
-  throw lastError ?? new Error('UI Tweaks request failed')
+function apiRequest<T>(init?: RequestInit): Promise<T> {
+  return requestJson<T>(SETTINGS_ROUTE, init, { retryOnRestart: true })
 }
 
 /** Client-side snapshot store fed by the same-origin Settings route. */
@@ -1432,7 +1420,7 @@ export class SettingsClient {
     try {
       snapshot = await send(this.state.revision ?? 0)
     } catch (error) {
-      if (!(error instanceof ApiRequestError) || error.status !== 409) throw error
+      if (!(error instanceof RouteError) || error.status !== 409) throw error
       // Another writer moved the revision: adopt the server snapshot, then
       // replay the click against it.
       const fresh = await this.fetchSnapshot()
@@ -1495,19 +1483,18 @@ function Hint({ text }: { text: string }) {
   }, [open])
   return (
     <>
+      {/* Decorative: the text below carries the same content for assistive
+          tech, so the icon does not need to be a (16th, 17th…) tab stop. */}
       <span
         ref={anchorRef}
         className="dut-hint"
-        role="note"
-        aria-label={text}
-        tabIndex={0}
+        aria-hidden="true"
         onMouseEnter={() => { setOpen(true) }}
         onMouseLeave={() => { setOpen(false) }}
-        onFocus={() => { setOpen(true) }}
-        onBlur={() => { setOpen(false) }}
       >i</span>
+      <span className="dut-sr-only">{text}</span>
       {open && createPortal(
-        <div ref={popRef} className="dut-hint-pop" style={{ top: pos.top, left: pos.left }}>{text}</div>,
+        <div ref={popRef} className="dut-hint-pop" aria-hidden="true" style={{ top: pos.top, left: pos.left }}>{text}</div>,
         document.body,
       )}
     </>
@@ -1571,7 +1558,7 @@ const PALETTE_COLORS: readonly string[] = PALETTE_TONES.flatMap(
  */
 function swatchFrame(hex: string): CSSProperties {
   const edge = `color-mix(in srgb, ${hex} 55%, var(--dsw-alias-label-primary))`
-  return { borderColor: edge, boxShadow: `0 0 0 1.5px ${edge}` }
+  return { borderColor: edge, boxShadow: `0 0 0 1.5px ${edge}, 0 2px 8px color-mix(in srgb, ${hex} 40%, transparent)` }
 }
 
 /**
@@ -1630,6 +1617,7 @@ function GlowColorWheel({ anchorRef, current, onApply, onClose, t }: {
 
   return createPortal(
     <div ref={ref} className="dut-wheel" style={{ top: pos.top, left: pos.left }} role="dialog" aria-label={t('colorCustom')}>
+      <div className="dut-wheel-head">{t('colorCustom')}</div>
       <div className="dut-wheel-grid">
         {PALETTE_COLORS.map(color => (
           <button
@@ -1683,7 +1671,9 @@ function SettingsSection({ controller, t }: SettingsSectionProps) {
   const state = useSyncExternalStore(controller.subscribe, controller.getSnapshot, controller.getSnapshot)
   const resolved = resolveValue(state.value)
   const writable = state.writable
-  const [status, setStatus] = useState<LocaleKey | undefined>(undefined)
+  const toast = useToast()
+  /** Transient feedback: a fixed toast, so showing it never shifts the page. */
+  const setStatus = (key: LocaleKey): void => { toast.show(key === 'applied' ? 'ok' : 'err', t(key)) }
   /** Hex text being typed in the custom-colour box; `null` mirrors the store. */
   const [hexDraft, setHexDraft] = useState<string | null>(null)
   /** Whether the colour wheel is open. */
@@ -1691,11 +1681,6 @@ function SettingsSection({ controller, t }: SettingsSectionProps) {
   const wheelAnchor = useRef<HTMLButtonElement>(null)
 
   useEffect(() => { if (state.status === 'loading' && state.value === undefined) void controller.load() }, [controller, state.status, state.value])
-  useEffect(() => {
-    if (status === undefined) return
-    const timer = setTimeout(() => { setStatus(undefined) }, 1800)
-    return () => { clearTimeout(timer) }
-  }, [status])
 
   const setGitBar = (value: boolean): void => {
     void controller.set('gitBarEnabled', value).then(() => { setStatus('applied') }).catch(() => { setStatus('unavailable') })
@@ -1716,12 +1701,11 @@ function SettingsSection({ controller, t }: SettingsSectionProps) {
       // lands; the explicit `enabled` avoids racing the server-side read.
       // The patch write hot-reloads the web node (the plugin restarts with
       // it); the settings route's own retry absorbs the downtime.
-      void fetch('/_dsh/ui-tweaks/search', {
+      void requestJson(SEARCH_ROUTE, {
         method: 'POST',
-        credentials: 'same-origin',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ action: 'sync-patch', enabled: value }),
-      }).catch(() => { /* the startup reconcile also covers this */ })
+      }, { retryOnRestart: true }).catch(() => { /* the startup reconcile also covers this */ })
     }).catch(() => { setStatus('unavailable') })
   }
 
@@ -1822,7 +1806,7 @@ function SettingsSection({ controller, t }: SettingsSectionProps) {
         </div>
       </header>
       {!writable ? <div className="dut-alert warning">{t('readOnly')}</div> : null}
-      {status === undefined ? null : <div className="dut-status">{t(status)}</div>}
+      <ToastView toast={toast.toast} />
 
       <section className="dut-panel">
         <div className="dut-section-label">{t('sectionLayout')}</div>
@@ -2201,6 +2185,14 @@ export function apply(ctx: ClientContext): void {
   ctx.effect(installGitBarStyles, 'dsh-ui-tweaks: gitbar styles')
   ctx.effect(installArchiveStyles, 'dsh-ui-tweaks: archive styles')
   ctx.effect(installMcpStyles, 'dsh-ui-tweaks: mcp styles')
+  ctx.effect(installSearchStyles, 'dsh-ui-tweaks: search styles')
+  ctx.effect(installSelectMenuStyles, 'dsh-ui-tweaks: select menu styles')
+  // The settings "test" buttons and the chime own module-level browser
+  // resources (title-blink timers, an AudioContext). Dispose them with the
+  // plugin: a hot reload otherwise left a blink nobody could ever stop.
+  ctx.effect(() => {
+    return () => { disposeNotifierResources() }
+  }, 'dsh-ui-tweaks: notifier resources')
   ctx.effect(() => ctx.locale.register(NS, { en, zh }), 'dsh-ui-tweaks: locale')
   const t = ctx.locale.bind(NS)
   // DSH 0.3.0 gives nav glyphs a real seat (`settings.section.icon`, a list

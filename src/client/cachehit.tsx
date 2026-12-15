@@ -29,7 +29,7 @@
  * @module dsh-ui-tweaks/client/cachehit
  */
 
-import { useEffect } from 'react'
+import { useEffect, useRef } from 'react'
 import type { UseProjection } from '@deepseek-ai/dsh-api-session-controller/client'
 // Type-only import: pulls dsh-token-meter's `tokenUsage` key into the shared
 // projection type table (and the value shape) without a runtime dependency.
@@ -69,6 +69,13 @@ export function PreciseCacheHitEntry({ useProjection }: PreciseCacheHitEntryProp
   // The raw cumulative usage; undefined until the host's baseline/frame
   // carries the key — exactly when the stock line first shows the group.
   const usage = useProjection('tokenUsage')
+  /** Latest projection value, read by the long-lived `apply`. The observer
+   *  effect below installs ONCE instead of re-creating its observers on
+   *  every token update. */
+  const usageRef = useRef(usage)
+  usageRef.current = usage
+  /** `schedule` of the installed patcher, so the usage effect can poke it. */
+  const scheduleRef = useRef<(() => void) | null>(null)
 
   useEffect(() => {
     const bands = document.querySelectorAll<HTMLElement>('[data-slot="conversation.composer.dock"]')
@@ -100,10 +107,11 @@ export function PreciseCacheHitEntry({ useProjection }: PreciseCacheHitEntryProp
      * omits the group in that case too).
      */
     const precisePercent = (): string | null => {
-      if (usage === undefined) return null
-      const billed = billedInputTokens(usage)
+      const current = usageRef.current
+      if (current === undefined) return null
+      const billed = billedInputTokens(current)
       if (!(billed > 0)) return null
-      return ((usage.cacheReadTokens / billed) * 100).toFixed(2)
+      return ((current.cacheReadTokens / billed) * 100).toFixed(2)
     }
 
     const applyToTextNode = (node: CharacterData, precise: string | null): void => {
@@ -187,14 +195,38 @@ export function PreciseCacheHitEntry({ useProjection }: PreciseCacheHitEntryProp
       applyToDialog(precise)
     }
 
+    let queued = false
+    let frame = 0
+    const schedule = (): void => {
+      if (queued) return
+      queued = true
+      frame = window.requestAnimationFrame(() => {
+        queued = false
+        frame = 0
+        apply()
+      })
+    }
+    scheduleRef.current = schedule
+
     apply()
     // React owns these text nodes: every repaint re-triggers us, and our own
-    // idempotent writes settle after a single extra pass. The dialog lives
-    // outside the bands (body portal), so the body itself is observed.
-    const observer = new MutationObserver(apply)
-    observer.observe(document.body, { childList: true, characterData: true, subtree: true })
+    // idempotent writes settle after a single extra pass. Observe the dock
+    // bands only — NOT the whole document: the transcript streams there on
+    // every frame and `apply()` would re-walk the entire body each time.
+    // The usage dialog is portaled to body, so body childList (cheap, direct
+    // children only) tells us when it appears.
+    const observers: MutationObserver[] = []
+    const observe = (target: Node, options: MutationObserverInit): void => {
+      const observer = new MutationObserver(schedule)
+      observer.observe(target, options)
+      observers.push(observer)
+    }
+    for (const band of bands) observe(band, { childList: true, characterData: true, subtree: true })
+    observe(document.body, { childList: true })
     return () => {
-      observer.disconnect()
+      scheduleRef.current = null
+      if (frame !== 0) window.cancelAnimationFrame(frame)
+      for (const observer of observers) observer.disconnect()
       // Toggle-off/unmount must not leave a stale precise figure behind.
       for (const [node, original] of patchedText) {
         if (node.data !== original) node.data = original
@@ -209,6 +241,11 @@ export function PreciseCacheHitEntry({ useProjection }: PreciseCacheHitEntryProp
       }
       patchedCells.clear()
     }
+  }, [])
+
+  // Projection updates re-apply through the same rAF-coalesced scheduler.
+  useEffect(() => {
+    scheduleRef.current?.()
   }, [usage])
 
   return null

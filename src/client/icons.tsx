@@ -23,16 +23,22 @@ export interface GuideIconProps {
 }
 
 /**
- * Document with equally sized added / removed marks, for the diff tab. The
- * outline keeps the stock `currentColor` ink; the slimmer marks carry the
- * success / error accents so the glyph reads as a diff at a glance.
+ * File-diff glyph for the right-sidebar guide entry: a folded-corner page
+ * carrying a green plus and a red minus — a file whose changes are under
+ * review. Same stock outline language as the shipped guide icons (16px
+ * viewBox, currentColor stroke, round caps).
  */
 export function DiffIcon({ size = 16, className }: GuideIconProps) {
   return (
     <svg width={size} height={size} className={className} viewBox="0 0 16 16" fill="none" xmlns="http://www.w3.org/2000/svg">
-      <rect x="2.5" y="1.5" width="11" height="13" rx="1.9" stroke="currentColor" strokeWidth="1.4" strokeLinejoin="round" />
-      <path d="M5.9 6.8h4.2M8 4.7v4.2" style={{ stroke: 'var(--dsw-alias-state-success-primary)' }} strokeWidth="1" strokeLinecap="round" />
-      <path d="M5.9 11.3h4.2" style={{ stroke: 'var(--dsw-alias-state-error-primary)' }} strokeWidth="1" strokeLinecap="round" />
+      <path
+        d="M4.1 1.6h4.9l4.3 4.3v7.5a1.5 1.5 0 0 1-1.5 1.5H4.1a1.5 1.5 0 0 1-1.5-1.5V3.1a1.5 1.5 0 0 1 1.5-1.5Z"
+        stroke="currentColor" strokeWidth="1.4" strokeLinejoin="round"
+      />
+      <path d="M9 1.6v4.3h4.3" stroke="currentColor" strokeWidth="1.4" strokeLinejoin="round" />
+      <path d="M5 8.2h2.1M6.05 7.15v2.1" style={{ stroke: 'var(--dsw-alias-state-success-primary)' }} strokeWidth="1.3" strokeLinecap="round" />
+      <path d="M5 11.2h2.1" style={{ stroke: 'var(--dsw-alias-state-error-primary)' }} strokeWidth="1.3" strokeLinecap="round" />
+      <path d="M8.4 8.2h2.9M8.4 11.2h2" stroke="currentColor" strokeWidth="1.2" strokeLinecap="round" opacity=".45" />
     </svg>
   )
 }

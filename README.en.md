@@ -137,6 +137,7 @@ Restart the DSH desktop app once after installing (bundle plugins are scanned at
 pnpm install
 pnpm build          # tsc (server) + tsc (client) + bundle lib/client.js
 pnpm typecheck
+pnpm test           # builds first, then runs the parser / patch-write regressions
 ```
 
 Load against a running DSH with an overlay, or install as a bundle:

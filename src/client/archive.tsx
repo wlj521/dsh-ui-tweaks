@@ -21,11 +21,14 @@
  * @module dsh-ui-tweaks/client/archive
  */
 
-import { useEffect, useMemo, useState, useSyncExternalStore } from 'react'
+import { useEffect, useMemo, useState } from 'react'
 import type { ISessions, SessionListState, SessionSummary } from '@deepseek-ai/dsh-api-session-controller/client'
 import type { WorkspaceSnapshot } from '@deepseek-ai/dsh-api-workspace-controller/client'
 import type { SnapshotSelectorHook } from '@deepseek-ai/dsh-client-store'
 import type { SettingsClient } from './index.tsx'
+import { RouteError, requestJson } from './transport.ts'
+import { ToastView, useToast } from './toast.tsx'
+import { useSettingFlag } from './settings-flag.ts'
 
 /** Route matching the host half (src/archive.ts). */
 const ARCHIVE_ROUTE = '/_dsh/ui-tweaks/archive'
@@ -35,40 +38,29 @@ type ArchiveLabelKey =
   | 'archiveNav' | 'archiveTitle' | 'archiveEmpty' | 'archiveRestore' | 'archiveRestoring'
   | 'archiveDelete' | 'archiveDeleteAll' | 'archiveRestoreAll'
   | 'archiveCount' | 'archiveUnavailable' | 'archiveLiveError' | 'archiveDisabledHint'
-  | 'archiveEnable' | 'archiveRestored' | 'unavailable'
+  | 'archiveEnable' | 'archiveRestored' | 'archiveSkipped' | 'unavailable'
 
 type Translate = (key: ArchiveLabelKey) => string
 
-interface ApiSuccess<T> { ok: true; value: T }
-interface ApiFailure { ok: false; error: { code: string; message: string } }
-
 interface ArchiveSnapshot {
   archivedSessionIds: string[]
+  /** Present on a batch delete: what was removed and why the rest stayed. */
+  batch?: ArchiveBatchReport
 }
 
-/** Fetch one archive route call, attaching the server error code when present. */
-async function archiveRequest<T>(init?: RequestInit): Promise<T> {
-  const response = await fetch(ARCHIVE_ROUTE, { credentials: 'same-origin', ...init })
-  let body: ApiSuccess<T> | ApiFailure | undefined
-  try {
-    body = await response.json() as ApiSuccess<T> | ApiFailure
-  } catch {
-    // Non-JSON response (e.g. the route is not mounted yet) — fall through to
-    // a clean error instead of a JSON-parse exception.
-    body = undefined
-  }
-  if (!response.ok || body === undefined || !body.ok) {
-    const failure = body as ApiFailure | undefined
-    const error = new Error(failure?.error?.message ?? `UI Tweaks archive request failed with HTTP ${response.status}`) as Error & { code: string | undefined }
-    error.code = failure?.error?.code
-    throw error
-  }
-  return body.value
+interface ArchiveBatchReport {
+  deleted: number
+  skipped: number
+  failed: Array<{ id: string; reason: string }>
 }
 
-/** Post one Archive mutation; the single request shape every caller shares. */
+/**
+ * Post one Archive mutation; the single request shape every caller shares.
+ * Deliberately NOT retried on 502/503: a permanent delete must not be replayed,
+ * and archive mutations never rewrite the profile patch (so no restart window).
+ */
 function archiveMutation<T>(body: unknown): Promise<T> {
-  return archiveRequest<T>({
+  return requestJson<T>(ARCHIVE_ROUTE, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(body),
@@ -88,8 +80,7 @@ export async function deleteSessionForever(sessionId: string): Promise<void> {
 
 /** Server error code of a failed Archive request, when the server reported one. */
 export function archiveErrorCode(error: unknown): string | undefined {
-  const code = (error as { code?: unknown } | null)?.code
-  return typeof code === 'string' ? code : undefined
+  return error instanceof RouteError ? error.code : undefined
 }
 
 /** Map a thrown archive error to user-facing copy. */
@@ -125,8 +116,8 @@ function relativeTime(ms: number, now: number, formatter: Intl.RelativeTimeForma
 
 export const ARCHIVE_CSS = `
 .dut-arc{display:grid;gap:12px;max-width:680px;padding:6px 2px 36px}
-.dut-arc-head{display:flex;align-items:center;gap:10px;padding:14px 16px 0}
-.dut-arc-head h2{margin:0;font-size:15px;font-weight:600;letter-spacing:-.01em;color:var(--dsw-alias-label-primary)}
+.dut-arc-head{display:flex;align-items:center;gap:12px;padding:16px 18px 14px;border-bottom:1px solid var(--dsw-alias-border-l1)}
+.dut-arc-head h2{margin:0;font-size:17px;font-weight:650;letter-spacing:-.015em;color:var(--dsw-alias-label-primary)}
 .dut-arc-count{font-size:11.5px;color:var(--dsw-alias-label-secondary);padding:2px 8px;border-radius:999px;background:var(--dsw-alias-bg-layer-1);border:1px solid var(--dsw-alias-border-l1)}
 .dut-arc-spacer{flex:1}
 .dut-arc-btn{display:inline-flex;align-items:center;height:28px;padding:0 12px;border-radius:999px;border:1px solid var(--dsw-alias-border-l1);background:transparent;color:var(--dsw-alias-label-secondary);font:inherit;font-size:12px;cursor:pointer;transition:background .15s ease,color .15s ease,border-color .15s ease}
@@ -175,15 +166,23 @@ export interface ArchiveSectionProps {
 }
 
 export function ArchiveSection({ controller, t, sessionsService, useSessions, useWorkspaces }: ArchiveSectionProps) {
-  const settingsState = useSyncExternalStore(controller.subscribe, controller.getSnapshot, controller.getSnapshot)
-  const enabled = settingsState.value?.archiveManagerEnabled === true
+  const enabled = useSettingFlag(controller, 'archiveManagerEnabled')
   const sessions = useSessions(state => state)
   const workspaces = useWorkspaces(state => state)
   const [confirmId, setConfirmId] = useState<string | null>(null)
   const [confirmAll, setConfirmAll] = useState(false)
   const [busy, setBusy] = useState<string | null>(null)
-  const [error, setError] = useState<string | null>(null)
+  const toast = useToast()
+  const setError = (text: string | null): void => { if (text !== null) toast.show('err', text) }
   const timeFormatter = useMemo(() => new Intl.RelativeTimeFormat(navigator.language, { numeric: 'auto' }), [])
+  // "3 hours ago" is computed at render time; re-render once a minute so a
+  // panel left open does not keep showing a stale duration.
+  const [, setMinuteTick] = useState(0)
+  useEffect(() => {
+    if (!enabled) return
+    const timer = window.setInterval(() => { setMinuteTick(value => value + 1) }, 60_000)
+    return () => { window.clearInterval(timer) }
+  }, [enabled])
   const now = Date.now()
 
   useEffect(() => {
@@ -237,12 +236,22 @@ export function ArchiveSection({ controller, t, sessionsService, useSessions, us
       return
     }
     setConfirmAll(false)
-    run('delete-all', () => archiveMutation({ action: 'delete-all' }), () => { refreshSessions(sessionsService) })
+    run('delete-all', async () => {
+      const result = await archiveMutation<ArchiveSnapshot>({ action: 'delete-all' })
+      const failed = result.batch?.failed ?? []
+      if (failed.length === 0) return
+      // Partial failure: say how many stayed, and why the first one did.
+      throw new Error(t('archiveSkipped')
+        .replace('{deleted}', String(result.batch?.deleted ?? 0))
+        .replace('{count}', String(failed.length))
+        .replace('{reason}', failed[0]?.reason ?? ''))
+    }, () => { refreshSessions(sessionsService) })
   }
 
   if (!enabled) {
     return (
       <div className="dut-arc">
+        <ToastView toast={toast.toast} />
         <div className="dut-panel dut-arc-off">
           <p>{t('archiveDisabledHint')}</p>
           <div>
@@ -258,7 +267,8 @@ export function ArchiveSection({ controller, t, sessionsService, useSessions, us
   return (
     <div className="dut-arc">
       <div className="dut-panel">
-        <div className="dut-arc-head">
+        <div className="dut-arc-head dut-hero-tint">
+          <span className="dut-hero-logo" aria-hidden="true">🗂️</span>
           <h2>{t('archiveTitle')}</h2>
           <span className="dut-arc-count">{rows.length} {t('archiveCount')}</span>
           <span className="dut-arc-spacer" />
@@ -269,7 +279,7 @@ export function ArchiveSection({ controller, t, sessionsService, useSessions, us
             </>
           ) : null}
         </div>
-        {error !== null ? <div className="dut-arc-alert">{error}</div> : null}
+        <ToastView toast={toast.toast} />
         <div className="dut-arc-body">
           {rows.length === 0 ? (
             <div className="dut-arc-empty">{t('archiveEmpty')}</div>

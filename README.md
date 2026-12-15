@@ -139,6 +139,7 @@ pnpm install          # prepare 会自动构建出 lib/
 pnpm install
 pnpm build          # tsc（服务端）+ tsc（客户端）+ 打包 lib/client.js
 pnpm typecheck
+pnpm test           # 先 build，再跑解析器与 patch 写入的回归测试
 ```
 
 本地加载（覆盖层）或作为 bundle 安装：

@@ -42,11 +42,26 @@ export interface TurnOutcomeValue {
 const MAX_ERROR_CHARS = 160
 
 /**
- * Wire-schema shim: the projection value is plain JSON by construction, and
- * pulling the real zod dependency in just to re-validate it would be waste.
+ * State/wire schema: the projection value is plain JSON by construction, but a
+ * stale or hand-edited checkpoint must not fold garbage into session state, and
+ * an unknown payload must not reach the browser. Hand-rolled (no zod runtime
+ * dependency for one small record): anything that is not a well-formed outcome
+ * parses to `null`, which the notifier already treats as "no completed turn".
  */
 const outcomeSchema = {
-  parse: (value: unknown) => value as TurnOutcomeValue | null,
+  parse(value: unknown): TurnOutcomeValue | null {
+    if (value === null || value === undefined) return null
+    if (typeof value !== 'object' || Array.isArray(value)) return null
+    const record = value as Record<string, unknown>
+    if (typeof record.kind !== 'string' || record.kind === '') return null
+    if (typeof record.time !== 'number' || !Number.isFinite(record.time)) return null
+    const outcome: TurnOutcomeValue = { kind: record.kind as TurnOutcomeKind, time: record.time }
+    if (typeof record.turn === 'number' && Number.isFinite(record.turn)) outcome.turn = record.turn
+    if (typeof record.errorMessage === 'string' && record.errorMessage !== '') {
+      outcome.errorMessage = record.errorMessage.slice(0, MAX_ERROR_CHARS)
+    }
+    return outcome
+  },
 } as ZodType<TurnOutcomeValue | null>
 
 declare module '@deepseek-ai/dsh-session-projection/types' {

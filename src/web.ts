@@ -96,6 +96,48 @@ export function requestError(res: ServerResponse, status: number, code: string, 
   json(res, status, { ok: false, error: { code, message } })
 }
 
+/**
+ * A route failure with the HTTP status and the stable code the browser sees.
+ * Thrown where the category is known (bad input vs. state conflict vs.
+ * unavailable), instead of letting every catch block answer 400.
+ */
+export class RouteFailure extends Error {
+  constructor(message: string, readonly status: number, readonly code: string) {
+    super(message)
+    this.name = 'RouteFailure'
+  }
+}
+
+/** Status + stable code + browser-facing message for a thrown route error. */
+export function describeFailure(error: unknown): { status: number; code: string; message: string } {
+  if (error instanceof RouteFailure) {
+    return { status: error.status, code: error.code, message: error.message }
+  }
+  const errno = (error as NodeJS.ErrnoException | null)?.code
+  if (errno === 'ENOENT') {
+    return { status: 503, code: 'tool-unavailable', message: 'the git executable is not available on this machine' }
+  }
+  if (errno === 'ABORT_ERR' || (error instanceof Error && error.name === 'AbortError')) {
+    return { status: 504, code: 'aborted', message: 'the operation was aborted or timed out' }
+  }
+  if (error instanceof RangeError) {
+    return { status: 413, code: 'payload-too-large', message: messageOf(error) }
+  }
+  if (error instanceof TypeError) {
+    return { status: 400, code: 'invalid-request', message: messageOf(error) }
+  }
+  // A refused operation (git declined it, a stale revision, a hand-broken
+  // patch file). Keep the message: git's own stderr is the most useful thing
+  // to show, and it is a conflict rather than a malformed request.
+  return { status: 409, code: 'request-refused', message: messageOf(error) }
+}
+
+/** Respond with the mapped failure (status + stable code + message). */
+export function requestFailure(res: ServerResponse, error: unknown): void {
+  const { status, code, message } = describeFailure(error)
+  requestError(res, status, code, message)
+}
+
 export async function readJson(req: IncomingMessage, maxBytes = 16 * 1024): Promise<unknown> {
   const contentType = req.headers['content-type']?.split(';', 1)[0]?.trim().toLowerCase()
   if (contentType !== 'application/json') throw new TypeError('Content-Type must be application/json')
@@ -187,12 +229,18 @@ export class UITweaksWebBackend {
       json(res, 200, { ok: true, value: this.snapshot() })
     } catch (error) {
       const conflict = error instanceof SettingsConflictError
-      requestError(
-        res,
-        conflict ? 409 : 400,
-        conflict ? 'settings-conflict' : 'settings-rejected',
-        messageOf(error),
-      )
+      if (conflict) requestError(res, 409, 'settings-conflict', messageOf(error))
+      else {
+        // This client reads 409 as "another writer moved the revision, re-read
+        // and replay", so a validation refusal must never borrow that status.
+        const failure = describeFailure(error)
+        requestError(
+          res,
+          failure.status === 409 ? 400 : failure.status,
+          failure.code === 'request-refused' ? 'settings-rejected' : failure.code,
+          failure.message,
+        )
+      }
     }
   }
 }

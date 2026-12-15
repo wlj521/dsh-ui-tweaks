@@ -20,12 +20,14 @@
  * @module dsh-ui-tweaks/client/gitbar
  */
 
-import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
+import { memo, useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import { createPortal } from 'react-dom'
 import type { SessionSnapshot } from '@deepseek-ai/dsh-api-session-controller/client'
 import type { SessionId } from '@deepseek-ai/dsh-session/types'
 import type { PropsRuntime } from '@deepseek-ai/dsh-client-ui-slots'
 import type { SettingsClient } from './index.tsx'
+import { requestJson } from './transport.ts'
+import { layoutDiffRows, visibleDiffRange } from './diffwindow.ts'
 import { GRAPH_LANE_W, GRAPH_ROW_H, layoutCommitGraph } from './graphlayout.ts'
 import type { GraphRow } from './graphlayout.ts'
 import { SelectMenu } from './select-menu.tsx'
@@ -56,6 +58,7 @@ type GitBarLabelKey =
   | 'commitTitle' | 'commitPlaceholder' | 'commitHint' | 'commitWillCommit' | 'commitViewDiff'
   | 'commitEmpty' | 'commitCancel' | 'commitSubmit' | 'commitSubmitPush'
   | 'commitBusy'
+  | 'diffResizeFiles' | 'diffResizeCommit'
   | 'dirty' | 'clean' | 'noChanges' | 'loading' | 'branchDelete' | 'branchDeleteConfirm'
   | 'includeFile' | 'excludeFile' | 'branchPushRemote' | 'branchPull' | 'branchRename'
   | 'tagsTitle' | 'tagCreate' | 'tagCreatePlaceholder' | 'tagMessagePlaceholder' | 'tagPush' | 'tagDelete' | 'tagCommitPlaceholder'
@@ -65,9 +68,6 @@ type GitBarLabelKey =
   | 'notRepo'
 
 type Translate = (key: GitBarLabelKey) => string
-
-interface ApiSuccess<T> { ok: true; value: T }
-interface ApiFailure { ok: false; error: { code: string; message: string } }
 
 interface GitFileChange {
   path: string
@@ -193,29 +193,108 @@ interface GitDiffResult {
   truncated: boolean
 }
 
-async function apiGet<T>(path: string): Promise<T> {
-  const response = await fetch(path, { credentials: 'same-origin' })
-  const body = await response.json() as ApiSuccess<T> | ApiFailure
-  if (!response.ok || !body.ok) {
-    const failure = body as ApiFailure
-    throw new Error(failure.error?.message ?? `Git request failed with HTTP ${response.status}`)
+/**
+ * Fixed diff row heights, in px. They MUST match the `.gbar-line` rules in
+ * `GITBAR_CSS`: the virtualizer maps scrollTop to a row index with them.
+ */
+/** `.gbar-diff` vertical padding, in px (see GITBAR_CSS). */
+const DIFF_PAD_Y = 8
+/** Rows rendered beyond the viewport on each side. */
+const DIFF_OVERSCAN = 8
+
+/**
+ * Windowed diff body. The full-file view can reach 20000 lines (60000
+ * elements), which made the first paint and every scroll janky. Only the
+ * visible slice is mounted; the skipped space is held by a spacer so the
+ * scrollbar still reflects the whole file.
+ */
+const DiffView = memo(function DiffView({ lines, truncated, resetKey }: {
+  lines: DiffLine[]
+  truncated: boolean
+  /** File+mode identity: scrolling resets when it changes, but not on refresh. */
+  resetKey: string
+}) {
+  const scrollRef = useRef<HTMLDivElement | null>(null)
+  const frameRef = useRef(0)
+  const resetKeyRef = useRef(resetKey)
+  const [range, setRange] = useState<{ start: number; end: number }>({ start: 0, end: 160 })
+
+  const layout = useMemo(() => layoutDiffRows(lines.map(line => line.type)), [lines])
+  const { tops, total } = layout
+  const footer = truncated ? 40 : 0
+
+  const measure = useCallback(() => {
+    const el = scrollRef.current
+    if (el === null) return
+    const next = visibleDiffRange(layout, lines.length, el.scrollTop, el.clientHeight, DIFF_PAD_Y, DIFF_OVERSCAN)
+    setRange(current => (current.start === next.start && current.end === next.end ? current : next))
+  }, [layout, lines.length])
+
+  useEffect(() => {
+    measure()
+    const el = scrollRef.current
+    if (el === null) return
+    // The panel is resizable (splitter drag) and the sidebar can reflow.
+    const observer = new ResizeObserver(() => { measure() })
+    observer.observe(el)
+    return () => { observer.disconnect() }
+  }, [measure])
+
+  useEffect(() => {
+    if (resetKeyRef.current === resetKey) return
+    resetKeyRef.current = resetKey
+    if (scrollRef.current !== null) scrollRef.current.scrollTop = 0
+    measure()
+  }, [resetKey, measure])
+
+  useEffect(() => () => {
+    if (frameRef.current !== 0) window.cancelAnimationFrame(frameRef.current)
+  }, [])
+
+  const onScroll = (): void => {
+    if (frameRef.current !== 0) return
+    frameRef.current = window.requestAnimationFrame(() => {
+      frameRef.current = 0
+      measure()
+    })
   }
-  return body.value
+
+  return (
+    <div className="gbar-diff" ref={scrollRef} onScroll={onScroll}>
+      <div
+        style={{
+          paddingTop: tops[range.start] ?? 0,
+          paddingBottom: Math.max(0, total - (tops[range.end] ?? total)) + footer,
+        }}
+      >
+        {lines.slice(range.start, range.end).map((line, index) => (
+          <div key={range.start + index} className={'gbar-line gbar-' + line.type}>
+            <span className="gbar-ln">{line.old ?? ''}</span>
+            <span className="gbar-ln">{line.new ?? ''}</span>
+            <span className="gbar-code">{line.text}</span>
+          </div>
+        ))}
+        {truncated ? <div className="gbar-empty" style={{ minHeight: 0, height: footer }}>…</div> : null}
+      </div>
+    </div>
+  )
+})
+
+/**
+ * Git reads and mutations. Never retried: `commit` / `push` / `pull` / branch
+ * and tag operations are not replayable, so a gateway blip must surface rather
+ * than risk running the same mutation twice.
+ */
+function apiGet<T>(path: string): Promise<T> {
+  return requestJson<T>(path)
 }
 
-async function apiPost<T>(path: string, payload: unknown): Promise<T> {
-  const response = await fetch(path, {
+function apiPost<T>(path: string, payload: unknown): Promise<T> {
+  return requestJson<T>(path, {
     method: 'POST',
-    credentials: 'same-origin',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(payload),
   })
-  const body = await response.json() as ApiSuccess<T> | ApiFailure
-  if (!response.ok || !body.ok) {
-    const failure = body as ApiFailure
-    throw new Error(failure.error?.message ?? `Git action failed with HTTP ${response.status}`)
-  }
-  return body.value
 }
 
 /**
@@ -224,6 +303,17 @@ async function apiPost<T>(path: string, payload: unknown): Promise<T> {
  * session yet — the server resolves the picked workspace's path instead).
  */
 export interface GitTarget { session?: string; ws?: string }
+
+/**
+ * Subscribe to just `gitBarEnabled`. Subscribing to the whole settings snapshot
+ * made every unrelated toggle (chime, theme, cache-hit decimals) re-render all
+ * four GitBar seats; a derived primitive is compared with Object.is, so these
+ * components now only re-render when the flag itself changes.
+ */
+function useGitBarEnabled(controller: SettingsClient): boolean {
+  const read = useCallback(() => controller.getSnapshot().value?.gitBarEnabled ?? true, [controller])
+  return useSyncExternalStore(controller.subscribe, read, read)
+}
 
 function targetQuery(t: GitTarget): string {
   if (t.session !== undefined) return `session=${encodeURIComponent(t.session)}`
@@ -542,10 +632,11 @@ export const GITBAR_CSS = `
 .gbar-diff::-webkit-scrollbar-thumb{background:color-mix(in srgb,var(--dsw-alias-label-tertiary) 35%,transparent);border-radius:4px}
 /* Hunk header: a centered pill strip (GitHub-style), gutter numbers hidden but
    still occupying space so the code column stays aligned. */
-.gbar-diff .gbar-line.gbar-hunk{background:transparent;padding-top:7px;padding-bottom:3px}
+.gbar-diff .gbar-line.gbar-hunk{background:transparent;height:31px;padding-top:7px;padding-bottom:3px}
 .gbar-diff .gbar-line.gbar-hunk .gbar-ln{visibility:hidden}
 .gbar-diff .gbar-line.gbar-hunk .gbar-code{color:var(--dsw-alias-state-business-primary)}
-.gbar-diff .gbar-line{display:flex;align-items:center;min-height:21px;padding:0 14px 0 0;white-space:pre}
+/* Fixed heights: DIFF_ROW_H / DIFF_HUNK_H in the virtualizer rely on these. */
+.gbar-diff .gbar-line{display:flex;align-items:center;height:21px;line-height:21px;padding:0 14px 0 0;white-space:pre}
 .gbar-diff .gbar-line .gbar-ln{flex:none;width:34px;text-align:right;padding-right:8px;color:var(--dsw-alias-label-tertiary);font-size:11px;-webkit-user-select:none;user-select:none}
 .gbar-diff .gbar-line .gbar-ln+.gbar-ln{border-right:1px solid var(--dsw-alias-border-l1);margin-right:10px}
 .gbar-diff .gbar-line .gbar-code{flex:1;white-space:pre;color:var(--dsw-alias-label-primary);padding-right:14px}
@@ -759,14 +850,22 @@ function statusClass(status: string): string {
  * round-trip.
  */
 const snapshotCache = new Map<string, GitSnapshot>()
+/** Upper bound for the cache; least-recently-updated targets are evicted. */
+const SNAPSHOT_CACHE_MAX = 50
+
+function rememberSnapshot(key: string, snapshot: GitSnapshot): void {
+  snapshotCache.delete(key)
+  snapshotCache.set(key, snapshot)
+  while (snapshotCache.size > SNAPSHOT_CACHE_MAX) {
+    const oldest = snapshotCache.keys().next().value
+    if (oldest === undefined) break
+    snapshotCache.delete(oldest)
+  }
+}
 
 // A localStorage mirror of this cache existed briefly and was retired; sweep
 // away any copy an older build left behind in this browser.
 try { window.localStorage.removeItem('dsh-ui-tweaks.git.snapshots.v1') } catch { /* storage unavailable */ }
-
-/** In-flight warmups keyed by target, so the dock warmup and a mounting chip
- *  never double-fetch the same target. */
-const warmInflight = new Map<string, Promise<void>>()
 
 /**
  * Fetch a target's status into the shared cache WITHOUT rendering anything.
@@ -779,18 +878,11 @@ const warmInflight = new Map<string, Promise<void>>()
  */
 export function warmGitStatus(target: GitTarget): void {
   const key = target.session ?? target.ws ?? ''
-  if (key === '' || snapshotCache.has(key) || warmInflight.has(key)) return
-  const flight = apiGet<GitSnapshot>(`${GIT_ROUTE}/status?${targetQuery(target)}`)
-    .then(next => {
-      // An unresolved answer (host still starting up) must not poison the
-      // cache as a final "not a repo"; the mounting chip re-fetches anyway.
-      if (!next.unresolved) snapshotCache.set(key, next)
-    })
-    .catch(() => {
-      // Warmup is best-effort; the mounting chip re-fetches anyway.
-    })
-    .finally(() => { warmInflight.delete(key) })
-  warmInflight.set(key, flight)
+  if (key === '' || snapshotCache.has(key)) return
+  const poller = pollerFor(key)
+  // An unresolved answer (host still starting up) must not poison the cache
+  // as a final "not a repo"; the shared poller re-fetches on demand.
+  if (poller.inflight === undefined) void fetchGitStatus(key, target, poller)
 }
 
 /** Input-dock seat for {@link warmGitStatus}: mounts immediately on session
@@ -809,6 +901,130 @@ const RETRY_DELAYS_MS = [400, 800, 1600, 3200] as const
 /** Upper bound on fast retries before falling back to the steady poll. */
 const FAST_RETRY_MAX = 6
 
+// ---------------------------------------------------------------------------
+// Shared status poller: ONE timer and ONE in-flight request per target, no
+// matter how many components read the snapshot (header chip, diff tab, diff
+// panel, hero chip). Before this, each `useGitStatus` ran its own 10s
+// `setInterval` and the same target was fetched 2–4 times per tick.
+// ---------------------------------------------------------------------------
+
+/** Listener receiving the shared snapshot (or null when unavailable). */
+type GitStatusListener = (snapshot: GitSnapshot | null) => void
+
+interface GitStatusPoller {
+  listeners: Set<GitStatusListener>
+  timer: number | undefined
+  retryTimer: number | undefined
+  attempt: number
+  /** Whether a resolved snapshot is available (cache or fetched) — drives the cold-start chase. */
+  haveGood: boolean
+  inflight: Promise<boolean> | undefined
+  target: GitTarget | undefined
+}
+
+const statusPollers = new Map<string, GitStatusPoller>()
+
+function pollerFor(key: string): GitStatusPoller {
+  let poller = statusPollers.get(key)
+  if (poller === undefined) {
+    poller = {
+      listeners: new Set(),
+      timer: undefined,
+      retryTimer: undefined,
+      attempt: 0,
+      haveGood: snapshotCache.has(key),
+      inflight: undefined,
+      target: undefined,
+    }
+    statusPollers.set(key, poller)
+  }
+  return poller
+}
+
+/** Push a snapshot to every subscriber of this target. */
+function publishStatus(poller: GitStatusPoller, snapshot: GitSnapshot | null): void {
+  for (const listener of poller.listeners) listener(snapshot)
+}
+
+/**
+ * One shared `/status` round-trip. Concurrent callers (several components
+ * mounting at once, a refresh during a poll) await the same request, so the
+ * host sees exactly one batch per target per interval.
+ */
+function fetchGitStatus(key: string, target: GitTarget, poller: GitStatusPoller): Promise<boolean> {
+  if (poller.inflight !== undefined) return poller.inflight
+  poller.target = target
+  const run = (async (): Promise<boolean> => {
+    try {
+      const next = await apiGet<GitSnapshot>(`${GIT_ROUTE}/status?${targetQuery(target)}`)
+      if (next.unresolved === true) {
+        // Transient (host still starting): never cache, never regress a good snapshot.
+        if (!poller.haveGood) publishStatus(poller, null)
+        return false
+      }
+      poller.haveGood = true
+      poller.attempt = 0
+      rememberSnapshot(key, next)
+      publishStatus(poller, next)
+      return true
+    } catch {
+      // Transport/transient git failure: keep the old snapshot for a while.
+      return poller.haveGood
+    }
+  })().finally(() => {
+    if (poller.inflight === run) poller.inflight = undefined
+  })
+  poller.inflight = run
+  return run
+}
+
+/** Cold-start chase: short backoff instead of idling a whole poll period. */
+function scheduleStatusRetry(key: string, poller: GitStatusPoller): void {
+  if (poller.listeners.size === 0 || poller.haveGood || poller.attempt >= FAST_RETRY_MAX) return
+  const delay = RETRY_DELAYS_MS[Math.min(poller.attempt, RETRY_DELAYS_MS.length - 1)] ?? 3200
+  poller.attempt += 1
+  poller.retryTimer = window.setTimeout(() => {
+    poller.retryTimer = undefined
+    if (poller.listeners.size === 0) return
+    void fetchGitStatus(key, poller.target ?? {}, poller).then((settled) => {
+      if (!settled) scheduleStatusRetry(key, poller)
+    })
+  }, delay)
+}
+
+function startStatusPolling(key: string, target: GitTarget, poller: GitStatusPoller): void {
+  poller.target = target
+  poller.attempt = 0
+  void fetchGitStatus(key, target, poller).then((settled) => {
+    if (!settled) scheduleStatusRetry(key, poller)
+  })
+  poller.timer = window.setInterval(() => {
+    if (document.visibilityState === 'visible') void fetchGitStatus(key, poller.target ?? target, poller)
+  }, POLL_MS)
+}
+
+function stopStatusPolling(poller: GitStatusPoller): void {
+  if (poller.timer !== undefined) {
+    window.clearInterval(poller.timer)
+    poller.timer = undefined
+  }
+  if (poller.retryTimer !== undefined) {
+    window.clearTimeout(poller.retryTimer)
+    poller.retryTimer = undefined
+  }
+}
+
+/** Join the shared poller for `key`; the first subscriber starts it, the last stops it. */
+function subscribeGitStatus(key: string, target: GitTarget, listener: GitStatusListener): () => void {
+  const poller = pollerFor(key)
+  poller.listeners.add(listener)
+  if (poller.listeners.size === 1) startStatusPolling(key, target, poller)
+  return () => {
+    poller.listeners.delete(listener)
+    if (poller.listeners.size === 0) stopStatusPolling(poller)
+  }
+}
+
 /** Load the git snapshot on session change, then poll; returns [snapshot, refresh]. */
 function useGitStatus(enabled: boolean, target: GitTarget): [GitSnapshot | null, () => Promise<void>] {
   const key = target.session ?? target.ws ?? ''
@@ -822,76 +1038,16 @@ function useGitStatus(enabled: boolean, target: GitTarget): [GitSnapshot | null,
     }
     // A remount (panel open) must not regress to blank when the cache is warm.
     setSnapshot(snapshotCache.get(key) ?? null)
-    let cancelled = false
-    let pollTimer: number | undefined
-    let retryTimer: number | undefined
-    let attempt = 0
-    // Whether a resolved snapshot exists for this target (cache or fetched).
-    // Drives the cold-start chase: fast backoff only while it is false.
-    let haveGood = snapshotCache.has(key)
-
-    /** Store one fetch result. An `unresolved` answer is transient — never
-     *  cached, never regressing an already-good snapshot. Returns whether a
-     *  resolved answer landed. */
-    const apply = (next: GitSnapshot): boolean => {
-      if (next.unresolved === true) {
-        if (!cancelled && !haveGood) setSnapshot(null)
-        return false
-      }
-      haveGood = true
-      attempt = 0
-      snapshotCache.set(key, next)
-      if (!cancelled) setSnapshot(next)
-      return true
-    }
-
-    const refreshOnce = async (): Promise<boolean> => {
-      try {
-        return apply(await apiGet<GitSnapshot>(`${GIT_ROUTE}/status?${targetQuery(target)}`))
-      } catch {
-        // Transport/transient git failure: chase it too while no good snapshot
-        // exists; afterwards keep showing the old one until the next poll.
-        return haveGood
-      }
-    }
-
-    /** Cold-start chase: short backoff instead of idling a whole poll period. */
-    const scheduleRetry = (): void => {
-      if (cancelled || haveGood || attempt >= FAST_RETRY_MAX) return
-      const delay = RETRY_DELAYS_MS[Math.min(attempt, RETRY_DELAYS_MS.length - 1)] ?? 3200
-      attempt += 1
-      retryTimer = window.setTimeout(() => {
-        if (cancelled) return
-        void refreshOnce().then(settled => { if (!settled) scheduleRetry() })
-      }, delay)
-    }
-
-    void refreshOnce().then(settled => { if (!settled) scheduleRetry() })
-
-    pollTimer = window.setInterval(() => {
-      if (document.visibilityState === 'visible') void refreshOnce()
-    }, POLL_MS)
-    return () => {
-      cancelled = true
-      if (pollTimer !== undefined) clearInterval(pollTimer)
-      if (retryTimer !== undefined) clearTimeout(retryTimer)
-    }
+    return subscribeGitStatus(key, target, setSnapshot)
+    // `target` is rebuilt on every render; `key` is its stable identity.
   }, [enabled, key])
 
   const refresh = useCallback(async (): Promise<void> => {
     if (key === '') return
-    try {
-      const next = await apiGet<GitSnapshot>(`${GIT_ROUTE}/status?${targetQuery(target)}`)
-      // Same rule as the hook body: an unresolved answer is transient and must
-      // not evict a good snapshot or enter the cache.
-      if (!next.unresolved) {
-        snapshotCache.set(key, next)
-        setSnapshot(next)
-      }
-    } catch {
-      // Keep the previous snapshot on transient failures.
-    }
-  }, [target.session, target.ws])
+    const poller = statusPollers.get(key)
+    if (poller === undefined) return
+    await fetchGitStatus(key, poller.target ?? target, poller)
+  }, [key, target.session, target.ws])
 
   return [snapshot, refresh]
 }
@@ -918,8 +1074,7 @@ export interface BranchChipProps {
 }
 
 export function BranchChipEntry({ sessionId, controller, t }: BranchChipProps) {
-  const settingsState = useSyncExternalStore(controller.subscribe, controller.getSnapshot, controller.getSnapshot)
-  const enabled = settingsState.value?.gitBarEnabled ?? true
+  const enabled = useGitBarEnabled(controller)
   const sessionStr = String(sessionId)
   const target: GitTarget = { session: sessionStr }
 
@@ -1722,8 +1877,7 @@ export interface DiffPanelProps {
 }
 
 export function DiffPanel({ sessionId, useSession, controller, t }: DiffPanelProps) {
-  const settingsState = useSyncExternalStore(controller.subscribe, controller.getSnapshot, controller.getSnapshot)
-  const enabled = settingsState.value?.gitBarEnabled ?? true
+  const enabled = useGitBarEnabled(controller)
   const sessionStr = String(sessionId)
   const agentRunning = useSession(snapshot => snapshot.running) ?? false
 
@@ -1744,6 +1898,9 @@ export function DiffPanel({ sessionId, useSession, controller, t }: DiffPanelPro
   const [filesHeight, setFilesHeight] = useState<number | null>(null)
   const [commitHeight, setCommitHeight] = useState<number | null>(null)
   const [dragging, setDragging] = useState<'files' | 'commit' | null>(null)
+  /** This panel's root — never `document.querySelector('.gbar-view')`, which
+   *  picks the first mounted panel when several are alive. */
+  const viewRef = useRef<HTMLDivElement | null>(null)
 
   const showNotice = (kind: 'ok' | 'err', text: string): void => {
     setNotice({ kind, text })
@@ -1857,7 +2014,7 @@ export function DiffPanel({ sessionId, useSession, controller, t }: DiffPanelPro
     event: { clientY: number; preventDefault: () => void },
   ): void => {
     event.preventDefault()
-    const panel = document.querySelector('.gbar-view')
+    const panel = viewRef.current
     const measure = (selector: string): number => {
       const el = panel?.querySelector(selector) ?? null
       return el === null ? 0 : el.getBoundingClientRect().height
@@ -1867,8 +2024,11 @@ export function DiffPanel({ sessionId, useSession, controller, t }: DiffPanelPro
     const startCommit = measure('.gbar-side-commit')
     const startDiff = measure('.gbar-diff')
     setDragging(target)
-    const onMove = (move: PointerEvent): void => {
-      const delta = move.clientY - startY
+    let frame = 0
+    let lastY = event.clientY
+    const apply = (): void => {
+      frame = 0
+      const delta = lastY - startY
       if (target === 'files') {
         // Dragging down grows the file list and shrinks the diff.
         const ceiling = Math.max(MIN_FILES_H, startFiles + startDiff - MIN_DIFF_H)
@@ -1879,13 +2039,26 @@ export function DiffPanel({ sessionId, useSession, controller, t }: DiffPanelPro
         setCommitHeight(Math.round(Math.min(ceiling, Math.max(MIN_COMMIT_H, startCommit - delta))))
       }
     }
+    const onMove = (move: PointerEvent): void => {
+      lastY = move.clientY
+      // pointermove fires far more often than the display refreshes: coalesce
+      // to at most one state update per animation frame.
+      if (frame === 0) frame = window.requestAnimationFrame(apply)
+    }
     const onUp = (): void => {
+      if (frame !== 0) {
+        window.cancelAnimationFrame(frame)
+        frame = 0
+        apply()
+      }
       setDragging(null)
       window.removeEventListener('pointermove', onMove)
       window.removeEventListener('pointerup', onUp)
+      window.removeEventListener('pointercancel', onUp)
     }
     window.addEventListener('pointermove', onMove)
     window.addEventListener('pointerup', onUp)
+    window.addEventListener('pointercancel', onUp)
   }
 
   if (!enabled || sessionStr === undefined) return null
@@ -1919,7 +2092,7 @@ export function DiffPanel({ sessionId, useSession, controller, t }: DiffPanelPro
   const dirty = !snapshot.clean
 
   return (
-    <div className="gbar-view">
+    <div className="gbar-view" ref={viewRef}>
       <div className="gbar-side-head">
         <span className="gbar-title">{diffPath ?? t('diffView')}</span>
         <span className="gbar-sub">
@@ -1983,7 +2156,7 @@ export function DiffPanel({ sessionId, useSession, controller, t }: DiffPanelPro
               className={'gbar-vsplit' + (dragging === 'files' ? ' gbar-dragging' : '')}
               role="separator"
               aria-orientation="horizontal"
-              title="拖动调整文件列表高度（双击复位）"
+              title={t('diffResizeFiles')}
               onPointerDown={event => { startVResize('files', event) }}
               onDoubleClick={() => { setFilesHeight(null) }}
             />
@@ -1992,23 +2165,18 @@ export function DiffPanel({ sessionId, useSession, controller, t }: DiffPanelPro
             ) : diff.lines.length === 0 ? (
               <div className="gbar-diff"><div className="gbar-empty">{t('noChanges')}</div></div>
             ) : (
-              <div className="gbar-diff">
-                {diff.lines.map((line, i) => (
-                  <div key={i} className={'gbar-line gbar-' + line.type}>
-                    <span className="gbar-ln">{line.old ?? ''}</span>
-                    <span className="gbar-ln">{line.new ?? ''}</span>
-                    <span className="gbar-code">{line.text}</span>
-                  </div>
-                ))}
-                {diff.truncated ? <div className="gbar-empty">…</div> : null}
-              </div>
+              <DiffView
+                lines={diff.lines}
+                truncated={diff.truncated}
+                resetKey={`${diff.path}\u0000${diff.mode}`}
+              />
             )}
             {dirty ? (
               <div
                 className={'gbar-vsplit' + (dragging === 'commit' ? ' gbar-dragging' : '')}
                 role="separator"
                 aria-orientation="horizontal"
-                title="拖动调整提交区高度（双击复位）"
+                title={t('diffResizeCommit')}
                 onPointerDown={event => { startVResize('commit', event) }}
                 onDoubleClick={() => { setCommitHeight(null) }}
               />
@@ -2089,8 +2257,7 @@ export function DiffTabTitle({ sessionId, controller, t }: {
   controller: SettingsClient
   t: Translate
 }) {
-  const settingsState = useSyncExternalStore(controller.subscribe, controller.getSnapshot, controller.getSnapshot)
-  const enabled = settingsState.value?.gitBarEnabled ?? true
+  const enabled = useGitBarEnabled(controller)
   const [snapshot] = useGitStatus(enabled, { session: String(sessionId) })
   const dirty = snapshot !== null && snapshot.isRepo && !snapshot.clean
   return (
@@ -2121,8 +2288,7 @@ export type HeroBranchChipProps = PropsRuntime<'conversation.hero.options'> & {
 }
 
 export function HeroBranchChipEntry({ sessionId, controller, t, useWorkspaces }: HeroBranchChipProps) {
-  const settingsState = useSyncExternalStore(controller.subscribe, controller.getSnapshot, controller.getSnapshot)
-  const enabled = settingsState.value?.gitBarEnabled ?? true
+  const enabled = useGitBarEnabled(controller)
   // The hero row is the New Session surface, so the Session is blank and the
   // only usable target is the Workspace it will run in.
   const wsName = useWorkspaces(state => state.items.find(workspace => workspace.sessionIds.includes(sessionId))?.title ?? '')

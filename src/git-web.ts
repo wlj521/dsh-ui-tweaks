@@ -13,7 +13,7 @@ import type { IncomingMessage, ServerResponse } from 'node:http'
 import type { Context } from '@deepseek-ai/cordis'
 // Type-only import activates the optional webServer Context declaration.
 import type {} from '@deepseek-ai/dsh-host-webserver'
-import { sameOriginPost } from './web.ts'
+import { RouteFailure, isRecord, json, messageOf, readJson, requestFailure, sameOriginPost } from './web.ts'
 import { GitBackend } from './git.ts'
 
 /** Route prefix shared with the browser half. */
@@ -21,47 +21,12 @@ export const GIT_ROUTE = '/_dsh/ui-tweaks/git'
 
 const MAX_BODY_BYTES = 64 * 1024
 
-function json<T>(res: ServerResponse, status: number, body: { ok: true; value: T } | { ok: false; error: { code: string; message: string } }): void {
-  const bytes = Buffer.from(JSON.stringify(body))
-  res.setHeader('Content-Type', 'application/json; charset=utf-8')
-  res.setHeader('Content-Length', String(bytes.length))
-  res.setHeader('Cache-Control', 'no-store')
-  res.setHeader('X-Content-Type-Options', 'nosniff')
-  res.writeHead(status)
-  res.end(bytes)
-}
-
 function ok<T>(res: ServerResponse, value: T): void {
   json(res, 200, { ok: true, value })
 }
 
 function fail(res: ServerResponse, status: number, code: string, message: string): void {
   json(res, status, { ok: false, error: { code, message } })
-}
-
-function messageOf(error: unknown): string {
-  if (error instanceof Error) return error.message
-  return String(error)
-}
-
-/** Read a bounded JSON POST body. */
-async function readJson(req: IncomingMessage): Promise<unknown> {
-  const contentType = req.headers['content-type']?.split(';', 1)[0]?.trim().toLowerCase()
-  if (contentType !== 'application/json') throw new TypeError('Content-Type must be application/json')
-  const chunks: Buffer[] = []
-  let bytes = 0
-  for await (const chunk of req) {
-    const part = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk)
-    bytes += part.length
-    if (bytes > MAX_BODY_BYTES) throw new RangeError('request body too large')
-    chunks.push(part)
-  }
-  if (chunks.length === 0) throw new TypeError('request body is empty')
-  return JSON.parse(Buffer.concat(chunks).toString('utf8')) as unknown
-}
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === 'object' && value !== null && !Array.isArray(value)
 }
 
 function str(value: unknown): string | undefined {
@@ -102,6 +67,13 @@ export class GitWebHandler {
   async handle(req: IncomingMessage, res: ServerResponse): Promise<void> {
     const url = new URL(req.url ?? '/', 'http://localhost')
     const path = url.pathname
+    // Abort the git work when the browser goes away (closed tab, reload,
+    // navigation): without this every spawn ran to its full timeout even
+    // though the response was already discarded.
+    const abort = new AbortController()
+    res.on('close', () => {
+      if (!res.writableEnded) abort.abort()
+    })
 
     if (req.method === 'GET') {
       const { session, ws, file, mode } = queryParams(req)
@@ -118,31 +90,31 @@ export class GitWebHandler {
           return
         }
         if (path === `${GIT_ROUTE}/status`) {
-          ok(res, await this.backend.snapshot(cwd))
+          ok(res, await this.backend.snapshot(cwd, abort.signal))
           return
         }
         if (path === `${GIT_ROUTE}/branches`) {
-          ok(res, await this.backend.branches(cwd))
+          ok(res, await this.backend.branches(cwd, abort.signal))
           return
         }
         if (path === `${GIT_ROUTE}/tags`) {
-          ok(res, await this.backend.tags(cwd))
+          ok(res, await this.backend.tags(cwd, abort.signal))
           return
         }
         if (path === `${GIT_ROUTE}/diff`) {
           if (file === undefined) throw new TypeError('file query parameter is required')
           if (mode !== 'hunk' && mode !== 'full') throw new TypeError('mode must be "hunk" or "full"')
-          ok(res, await this.backend.diff(cwd, file, mode))
+          ok(res, await this.backend.diff(cwd, file, mode, abort.signal))
           return
         }
         if (path === `${GIT_ROUTE}/graph`) {
           const raw = url.searchParams.get('limit')
           const limit = raw === null ? undefined : Number(raw)
-          ok(res, await this.backend.graph(cwd, limit))
+          ok(res, await this.backend.graph(cwd, limit, abort.signal))
           return
         }
       } catch (error) {
-        fail(res, 400, 'git-request-failed', messageOf(error))
+        requestFailure(res, error)
         return
       }
       fail(res, 404, 'not-found', 'unknown git endpoint')
@@ -161,7 +133,7 @@ export class GitWebHandler {
 
     let body: unknown
     try {
-      body = await readJson(req)
+      body = await readJson(req, MAX_BODY_BYTES)
     } catch (error) {
       fail(res, error instanceof RangeError ? 413 : 400, 'invalid-request', messageOf(error))
       return
@@ -182,25 +154,26 @@ export class GitWebHandler {
           push,
           ...(exclude !== undefined && exclude.length > 0 ? { exclude } : {}),
           ...(tag !== '' ? { tag } : {}),
+          signal: abort.signal,
         }))
         return
       }
       if (path === `${GIT_ROUTE}/push`) {
         const cwd = this.requireCwd({ session, ws })
-        await this.backend.push(cwd)
+        await this.backend.push(cwd, abort.signal)
         ok(res, { pushed: true })
         return
       }
       if (path === `${GIT_ROUTE}/pull`) {
         const cwd = this.requireCwd({ session, ws })
-        await this.backend.pull(cwd)
+        await this.backend.pull(cwd, abort.signal)
         ok(res, { pulled: true })
         return
       }
       if (path === `${GIT_ROUTE}/checkout`) {
         const fields = requireFields(body, ['branch'])
         const cwd = this.requireCwd({ session, ws })
-        await this.backend.checkout(cwd, fields.branch)
+        await this.backend.checkout(cwd, fields.branch, abort.signal)
         ok(res, { branch: fields.branch })
         return
       }
@@ -209,28 +182,28 @@ export class GitWebHandler {
         const base = isRecord(body) ? str(body.base) : undefined
         const pushRemote = isRecord(body) && body.push === true
         const cwd = this.requireCwd({ session, ws })
-        await this.backend.createBranch(cwd, fields.name, base, pushRemote)
+        await this.backend.createBranch(cwd, fields.name, base, pushRemote, abort.signal)
         ok(res, { branch: fields.name, pushed: pushRemote })
         return
       }
       if (path === `${GIT_ROUTE}/branch-delete`) {
         const fields = requireFields(body, ['name'])
         const cwd = this.requireCwd({ session, ws })
-        await this.backend.deleteBranch(cwd, fields.name)
+        await this.backend.deleteBranch(cwd, fields.name, abort.signal)
         ok(res, { branch: fields.name })
         return
       }
       if (path === `${GIT_ROUTE}/remote-delete`) {
         const fields = requireFields(body, ['name'])
         const cwd = this.requireCwd({ session, ws })
-        await this.backend.deleteRemoteBranch(cwd, fields.name)
+        await this.backend.deleteRemoteBranch(cwd, fields.name, abort.signal)
         ok(res, { branch: fields.name })
         return
       }
       if (path === `${GIT_ROUTE}/branch-rename`) {
         const fields = requireFields(body, ['name', 'newName'])
         const cwd = this.requireCwd({ session, ws })
-        await this.backend.renameBranch(cwd, fields.name, fields.newName)
+        await this.backend.renameBranch(cwd, fields.name, fields.newName, abort.signal)
         ok(res, { branch: fields.newName })
         return
       }
@@ -242,6 +215,7 @@ export class GitWebHandler {
         await this.backend.createTag(cwd, fields.name, {
           ...(message !== undefined && message.trim() !== '' ? { message } : {}),
           ...(ref !== undefined && ref.trim() !== '' ? { ref } : {}),
+          signal: abort.signal,
         })
         ok(res, { tag: fields.name })
         return
@@ -249,27 +223,31 @@ export class GitWebHandler {
       if (path === `${GIT_ROUTE}/tag-delete`) {
         const fields = requireFields(body, ['name'])
         const cwd = this.requireCwd({ session, ws })
-        await this.backend.deleteTag(cwd, fields.name)
+        await this.backend.deleteTag(cwd, fields.name, abort.signal)
         ok(res, { tag: fields.name })
         return
       }
       if (path === `${GIT_ROUTE}/tag-push`) {
         const fields = requireFields(body, ['name'])
         const cwd = this.requireCwd({ session, ws })
-        await this.backend.pushTag(cwd, fields.name)
+        await this.backend.pushTag(cwd, fields.name, abort.signal)
         ok(res, { tag: fields.name })
         return
       }
     } catch (error) {
-      fail(res, 400, 'git-action-failed', messageOf(error))
+      requestFailure(res, error)
       return
+    } finally {
+      // Any POST may have moved the worktree/index: never let a poller reuse
+      // a snapshot taken before the mutation.
+      this.backend.invalidate()
     }
     fail(res, 404, 'not-found', 'unknown git endpoint')
   }
 
   private requireCwd(target: { session?: string | undefined; ws?: string | undefined }): string {
     const cwd = this.backend.resolveTargetCwd(target)
-    if (cwd === undefined) throw new Error('no working directory for this session')
+    if (cwd === undefined) throw new RouteFailure('no working directory for this session yet', 409, 'no-cwd')
     return cwd
   }
 }

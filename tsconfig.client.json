@@ -13,7 +13,6 @@
     "declaration": true,
     "declarationDir": "lib/types/client",
     "sourceMap": true,
-    "declarationMap": true,
     "strict": true,
     "noUncheckedIndexedAccess": true,
     "exactOptionalPropertyTypes": true,

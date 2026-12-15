@@ -30,14 +30,32 @@
  */
 
 import { rm } from 'node:fs/promises'
-import { dirname } from 'node:path'
+import { basename, dirname, resolve } from 'node:path'
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import type { Context } from '@deepseek-ai/cordis'
 // Type-only imports activate the webServer / storageDomain Context declarations.
 import type {} from '@deepseek-ai/dsh-host-webserver'
 import type {} from '@deepseek-ai/dsh-storage-domain'
 import { workspaceDomainState } from '@deepseek-ai/dsh-workspace'
-import { isRecord, json, messageOf, readJson, requestError, sameOriginPost } from './web.ts'
+import { RouteFailure, isRecord, json, messageOf, readJson, requestError, requestFailure, sameOriginPost } from './web.ts'
+
+/** Resolve `promise`, or reject once `ms` elapse, so a route can never hang. */
+async function withDeadline<T>(promise: Promise<T>, ms: number, what: string): Promise<T> {
+  let timer: NodeJS.Timeout | undefined
+  try {
+    return await Promise.race([
+      promise,
+      new Promise<never>((_resolve, reject) => {
+        timer = setTimeout(() => {
+          reject(new Error(`${what} timed out after ${Math.round(ms / 1000)}s`))
+        }, ms)
+        timer.unref?.()
+      }),
+    ])
+  } finally {
+    if (timer !== undefined) clearTimeout(timer)
+  }
+}
 
 /** Exact route used by the browser Archive panel. */
 export const ARCHIVE_ROUTE = '/_dsh/ui-tweaks/archive'
@@ -46,6 +64,13 @@ export const ARCHIVE_ROUTE = '/_dsh/ui-tweaks/archive'
  * enriches them with titles / paths from its own session list feed. */
 export interface ArchiveSnapshot {
   archivedSessionIds: string[]
+}
+
+/** Outcome of a batch delete: what was removed, and why the rest stayed. */
+export interface ArchiveBatchReport {
+  deleted: number
+  skipped: number
+  failed: Array<{ id: string; reason: string }>
 }
 
 interface SessionRequest {
@@ -97,6 +122,8 @@ interface ResolvedLogGeneration {
 
 interface PersistenceLike {
   findLog?(id: string, signal?: AbortSignal): Promise<string | ResolvedLogGeneration | undefined>
+  /** Public locator in newer DSH builds: `stat(id).location.path` names the artifact. */
+  stat?(id: string, options?: { signal?: AbortSignal }): Promise<{ location?: { path?: string } } | undefined>
 }
 
 /** A live session was targeted by a permanent delete. */
@@ -143,7 +170,7 @@ export class ArchiveBackend {
     keep: (id: string) => boolean,
   ): Promise<void> {
     const global = this.storageDomain()?.get('workspace')?.global
-    if (global === undefined) throw new Error('workspace storage domain is unavailable')
+    if (global === undefined) throw new RouteFailure('workspace storage domain is unavailable', 503, 'storage-unavailable')
     const state = workspaceDomainState.parse(global.get())
     const next = {
       ...state,
@@ -159,7 +186,7 @@ export class ArchiveBackend {
   /** Restore one session: remove it from the durable archive set. */
   private async restore(sessionId: string): Promise<void> {
     const registry = this.registry()
-    if (registry === undefined) throw new Error('workspace registry is unavailable')
+    if (registry === undefined) throw new RouteFailure('workspace registry is unavailable', 503, 'registry-unavailable')
     if (!registry.archivedSessionIds.includes(sessionId)) return
     await this.writeArchiveSet(registry, id => id !== sessionId)
   }
@@ -167,7 +194,7 @@ export class ArchiveBackend {
   /** Restore every archived session at once. */
   private async restoreAll(): Promise<void> {
     const registry = this.registry()
-    if (registry === undefined) throw new Error('workspace registry is unavailable')
+    if (registry === undefined) throw new RouteFailure('workspace registry is unavailable', 503, 'registry-unavailable')
     if (registry.archivedSessionIds.length === 0) return
     await this.writeArchiveSet(registry, () => false)
   }
@@ -185,10 +212,17 @@ export class ArchiveBackend {
     if (agent !== undefined && agent.status === 'running') throw new SessionLiveError()
     if (agent !== undefined) {
       // Clear any queued work and let the (idle) agent settle before the log
-      // is removed.
+      // is removed. The wait is bounded: the agent lifecycle can be kept alive
+      // by background wake-ups, and this runs inside an HTTP request.
       agent.cancel({ kind: 'user' })
-      await agent.whenIdle()
+      await withDeadline(agent.whenIdle(), 15_000, 'waiting for the session to stop')
     }
+
+    // Resolve (and validate) the durable log BEFORE mutating any state. A
+    // delete that cannot name the file it removed must not report success —
+    // that is how "permanently deleted" used to leave the JSONL on disk.
+    const logPath = await this.locateLog(sessionId)
+    const logDir = logPath === undefined ? undefined : this.validatedSessionDir(sessionId, logPath)
 
     // 1. Drop the (idle) session from the in-memory SessionStore FIRST, so the
     //    store can no longer append to (or flush into) the log we are about to
@@ -202,14 +236,8 @@ export class ArchiveBackend {
     sessions?.store?.get(sessionId)?.detach?.()
 
     // 2. Remove the durable session log (its parent directory) from disk.
-    const persistence = this.ctx.get('sessionPersistence') as unknown as PersistenceLike | undefined
-    if (persistence?.findLog !== undefined) {
-      const found = await persistence.findLog(sessionId)
-      // Older backends resolve a path string; generation-aware ones resolve a
-      // record whose `sourcePath` names the authoritative generation file.
-      const logPath = typeof found === 'string' ? found : found?.sourcePath
-      if (logPath !== undefined) await rm(dirname(logPath), { recursive: true, force: true })
-    }
+    //    `logDir` is the validated per-session directory — never a shared root.
+    if (logDir !== undefined) await rm(logDir, { recursive: true, force: false })
 
     // 3. Detach from every workspace's accounting (public entity API), then
     //    remove from the archive set, then forget it in the registry's
@@ -229,23 +257,68 @@ export class ArchiveBackend {
     if (table?.delete !== undefined) await table.delete(sessionId)
   }
 
+  /**
+   * Resolve the durable artifact of one session, or `undefined` when the
+   * backend reports no materialized file (nothing on disk to remove).
+   * Throws when this DSH build exposes no locator at all: deleting the index
+   * entries while silently keeping the log would be a false "permanent delete".
+   */
+  private async locateLog(sessionId: string): Promise<string | undefined> {
+    const persistence = this.ctx.get('sessionPersistence') as unknown as PersistenceLike | undefined
+    if (persistence === undefined) {
+      throw new Error('session persistence is unavailable — refusing to delete the session index without its log')
+    }
+    if (persistence.findLog !== undefined) {
+      const found = await persistence.findLog(sessionId)
+      // Older backends resolve a path string; generation-aware ones resolve a
+      // record whose `sourcePath` names the authoritative generation file.
+      const path = typeof found === 'string' ? found : found?.sourcePath
+      return path !== undefined && path !== '' ? path : undefined
+    }
+    if (persistence.stat !== undefined) {
+      const snapshot = await persistence.stat(sessionId)
+      const path = snapshot?.location?.path
+      return typeof path === 'string' && path !== '' ? path : undefined
+    }
+    throw new Error('this DSH build exposes no session log locator — refusing to delete; the log would remain on disk')
+  }
+
+  /**
+   * Only the per-session directory (`…/sessions/<workspace>/<sessionId>/`) may
+   * be removed recursively. Anything else — a shared root, a parent folder, a
+   * path whose basename is not the session id — is refused.
+   */
+  private validatedSessionDir(sessionId: string, logPath: string): string {
+    const file = resolve(logPath)
+    const dir = dirname(file)
+    if (basename(dir) !== sessionId) {
+      throw new Error(`refusing to delete: log path does not belong to session ${sessionId}`)
+    }
+    if (dirname(dir) === dir) {
+      throw new Error('refusing to delete: resolved session directory is a filesystem root')
+    }
+    return dir
+  }
+
   /** Permanently delete every archived session (live ones are skipped). */
-  private async deleteAll(): Promise<{ deleted: number; skipped: number }> {
+  private async deleteAll(): Promise<ArchiveBatchReport> {
     const registry = this.registry()
-    if (registry === undefined) throw new Error('workspace registry is unavailable')
+    if (registry === undefined) throw new RouteFailure('workspace registry is unavailable', 503, 'registry-unavailable')
     const archived = [...registry.archivedSessionIds]
     let deleted = 0
-    let skipped = 0
+    const failed: Array<{ id: string; reason: string }> = []
     for (const id of archived) {
       try {
         await this.deleteSession(id)
         deleted += 1
       } catch (error) {
-        skipped += 1
+        // Keep the reason: "3 skipped" alone left the user with no idea which
+        // sessions survived or why.
+        failed.push({ id, reason: messageOf(error) })
         this.ctx.logger.warn('dsh-ui-tweaks archive delete skipped %s: %s', id, messageOf(error))
       }
     }
-    return { deleted, skipped }
+    return { deleted, skipped: failed.length, failed }
   }
 
   /** Handle the exact Archive route. */
@@ -279,12 +352,17 @@ export class ArchiveBackend {
       if (request.action === 'restore') await this.restore(request.sessionId)
       else if (request.action === 'restore-all') await this.restoreAll()
       else if (request.action === 'delete') await this.deleteSession(request.sessionId)
-      else await this.deleteAll()
+      else {
+        const batch = await this.deleteAll()
+        json(res, 200, { ok: true, value: { ...this.snapshot(), batch } })
+        return
+      }
       json(res, 200, { ok: true, value: this.snapshot() })
     } catch (error) {
       const live = error instanceof SessionLiveError
       this.ctx.logger.warn('dsh-ui-tweaks Archive mutation failed: %s', messageOf(error))
-      requestError(res, live ? 409 : 400, live ? 'session-live' : 'archive-rejected', messageOf(error))
+      if (live) requestError(res, 409, 'session-live', messageOf(error))
+      else requestFailure(res, error)
     }
   }
 }
