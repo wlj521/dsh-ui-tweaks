@@ -47,6 +47,7 @@ type McpLabelKey =
   | 'mcpKeyPlaceholder' | 'mcpValuePlaceholder' | 'mcpHeaderKeyPlaceholder'
   | 'mcpRemoveRow' | 'mcpDuplicateKey' | 'mcpEmptyKey' | 'mcpEditorHint'
   | 'unavailable' | 'loading'
+  | 'mcpLegacyBadge' | 'mcpLegacyHint'
 
 type Translate = (key: McpLabelKey) => string
 
@@ -57,6 +58,7 @@ interface McpServerView {
   command?: string
   args: string[]
   url?: string
+  cwd?: string
   headers: Record<string, string>
   env: Record<string, string>
   toolCallTimeoutMs?: number
@@ -64,8 +66,13 @@ interface McpServerView {
   yaml: string
   disabled: boolean
   status: 'disabled' | 'stopped' | 'active' | 'failed' | 'loading' | 'stopping'
+  statusDetail?: string
   toolCount: number
   tools: string[]
+  /** `manager` rows are shared with the Connectors tab; `legacy` rows were written by older plugin versions. */
+  source: 'manager' | 'legacy'
+  /** A row added by another composition layer: editable and switchable, but not removable. */
+  inherited: boolean
 }
 
 interface McpSnapshot {
@@ -524,7 +531,8 @@ export function McpSection({ controller, t }: McpSectionProps) {
                 <div className="dut-mcp-card-top">
                   <div className="dut-mcp-card-info">
                     <span className="dut-mcp-name" title={server.serverName}>{server.serverName}</span>
-                    <span className={'dut-mcp-badge' + statusClass(server.status)}>{statusLabel(server.status, t)}</span>
+                    <span className={'dut-mcp-badge' + statusClass(server.status)} title={server.statusDetail}>{statusLabel(server.status, t)}</span>
+                    {server.source === 'legacy' ? <span className="dut-mcp-badge dut-mcp-warn" title={t('mcpLegacyHint')}>{t('mcpLegacyBadge')}</span> : null}
                     <span
                       className="dut-mcp-tools-count"
                       title={server.tools.length > 0 ? server.tools.join('\n') : undefined}
@@ -538,7 +546,7 @@ export function McpSection({ controller, t }: McpSectionProps) {
                     <button
                       type="button"
                       className={'dut-mcp-btn dut-mcp-del' + (confirmId === server.id ? ' dut-mcp-confirm' : '')}
-                      disabled={busy !== null || pending}
+                      disabled={busy !== null || pending || server.inherited}
                       onClick={() => { remove(server.id) }}
                     >
                       {confirmId === server.id ? t('mcpDelete') + '?' : t('mcpDelete')}
@@ -577,7 +585,7 @@ interface McpEditorProps {
 function McpEditor({ initial, t, onClose, onSaved }: McpEditorProps) {
   const isEdit = initial !== null
   const [mode, setMode] = useState<'form' | 'yaml'>('form')
-  const [id, setId] = useState(initial?.id ?? '')
+  const [id] = useState(initial?.id ?? '')
   const [serverName, setServerName] = useState(initial?.serverName ?? '')
   const [transport, setTransport] = useState<'stdio' | 'streamable-http'>(initial?.transport === 'streamable-http' ? 'streamable-http' : 'stdio')
   const [timeoutText, setTimeoutText] = useState(initial?.toolCallTimeoutMs !== undefined ? String(initial.toolCallTimeoutMs) : '')
@@ -590,6 +598,8 @@ function McpEditor({ initial, t, onClose, onSaved }: McpEditorProps) {
   const [yamlText, setYamlText] = useState(initial?.yaml ?? '')
   const [error, setError] = useState<string | null>(null)
   const [busy, setBusy] = useState(false)
+  /** New servers get the Connectors tab's default row id, derived from the server name. */
+  const effectiveId = isEdit ? id : `mcp-server-${serverName.trim()}`
 
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent): void => {
@@ -600,7 +610,7 @@ function McpEditor({ initial, t, onClose, onSaved }: McpEditorProps) {
   }, [onClose])
 
   const validateForm = (): string | null => {
-    if (!/^[A-Za-z0-9_-]{1,64}$/u.test(id)) return t('mcpInvalidId')
+    if (!/^[A-Za-z0-9_-]{1,64}$/u.test(effectiveId)) return t('mcpInvalidId')
     if (!/^[A-Za-z0-9_-]{1,32}$/u.test(serverName)) return t('mcpInvalidName')
     if (timeoutText !== '' && (!/^\d+$/u.test(timeoutText) || Number(timeoutText) <= 0)) return t('mcpInvalidTimeout')
     if (transport === 'streamable-http') {
@@ -616,7 +626,7 @@ function McpEditor({ initial, t, onClose, onSaved }: McpEditorProps) {
     setBusy(true)
     let payload: unknown
     if (mode === 'yaml') {
-      payload = { action: 'save', server: { id, disabled }, yaml: yamlText }
+      payload = { action: 'save', server: { id: effectiveId, disabled }, yaml: yamlText }
     } else {
       const invalid = validateForm()
       if (invalid !== null) {
@@ -637,7 +647,7 @@ function McpEditor({ initial, t, onClose, onSaved }: McpEditorProps) {
       payload = {
         action: 'save',
         server: {
-          id,
+          id: effectiveId,
           serverName,
           transport,
           command,
@@ -681,7 +691,7 @@ function McpEditor({ initial, t, onClose, onSaved }: McpEditorProps) {
               <div className="dut-mcp-grid2">
                 <div className="dut-mcp-field">
                   <span>{t('mcpFieldId')}</span>
-                  <input className="dut-mcp-input" value={id} disabled={isEdit} onChange={event => { setId(event.target.value) }} />
+                  <input className="dut-mcp-input" value={effectiveId} disabled />
                   <small>{t('mcpFieldIdHint')}</small>
                 </div>
                 <div className="dut-mcp-field">
@@ -708,7 +718,7 @@ function McpEditor({ initial, t, onClose, onSaved }: McpEditorProps) {
               <div className="dut-mcp-grid2">
                 <div className="dut-mcp-field">
                   <span>{t('mcpFieldId')}</span>
-                  <input className="dut-mcp-input" value={id} disabled={isEdit} onChange={event => { setId(event.target.value) }} />
+                  <input className="dut-mcp-input" value={effectiveId} disabled />
                   <small>{t('mcpFieldIdHint')}</small>
                 </div>
                 <div className="dut-mcp-field">

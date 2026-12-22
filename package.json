@@ -1,7 +1,7 @@
 {
   "name": "dsh-ui-tweaks",
   "version": "0.29.0",
-  "description": "DeepSeek Harness(DSH) 插件：在设置面板中实时调整对话界面——主题皮肤、GitBar 分支胶囊、归档 / MCP 管理、任务提醒、网络搜索与 /init 命令。",
+  "description": "DeepSeek Harness(DSH) 插件：在设置面板中实时调整对话界面——主题皮肤、GitBar 分支胶囊、删除会话、MCP 管理、任务提醒、网络搜索与 /init 命令。",
   "keywords": [
     "dsh",
     "deepseek-harness",

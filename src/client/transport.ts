@@ -6,12 +6,12 @@
  * classes. The retry behavior had drifted apart as a result —
  *
  * - Settings and MCP rode out the plugin-restart window (502/503) that a
- *   profile-patch write causes, while Search and Archive surfaced the raw
+ *   profile-patch write causes, while Search surfaced the raw
  *   gateway body;
  * - only Settings kept the HTTP status on the thrown error, which its 409
  *   conflict recovery depends on (`error.status === 409`);
- * - `archive.tsx` bolted the server error code onto a plain `Error` as an
- *   extra property, so nothing else could read it.
+ * - the old archive panel bolted the server error code onto a plain `Error`
+ *   as an extra property, so nothing else could read it.
  *
  * `requestJson` gives every route the same guarantees: a `RouteError` carrying
  * `status` and `code`, a non-JSON body turned into a readable error instead of

@@ -25,7 +25,7 @@ import { installTurnOutcomeProjection } from './turn-outcome.ts'
 import { UITweaksWebBackend, installUITweaksWeb } from './web.ts'
 import { GitBackend } from './git.ts'
 import { installGitWeb } from './git-web.ts'
-import { ArchiveBackend, installArchiveWeb } from './archive.ts'
+import { SessionDeleteBackend, installSessionDeleteWeb } from './session-delete.ts'
 import { McpBackend, installMcpWeb } from './mcp.ts'
 import { SearchBackend, installSearchWeb } from './search-web.ts'
 import { createSearchProvider, type SearchProviderConfig, type WebSearchSeam } from './search.ts'
@@ -62,10 +62,11 @@ export function apply(ctx: Context): void {
   // same-origin routes (sessions is an optional service, duck-typed).
   installGitWeb(ctx, new GitBackend(ctx))
 
-  // The Archive panel lists archived sessions and restores ("deletes") them
-  // through these same-origin routes (workspace registry + storage domain
-  // are optional services, resolved at request time).
-  installArchiveWeb(ctx, new ArchiveBackend(ctx))
+  // The "删除会话" menu row permanently deletes one session through this
+  // same-origin route (workspace registry + storage domain are optional
+  // services, resolved at request time). DSH's own archive UI replaces the
+  // plugin's former archive management page.
+  installSessionDeleteWeb(ctx, new SessionDeleteBackend(ctx))
 
   // The MCP manager lists the configured MCP servers (loader entries + tool
   // registry) and restarts them through these same-origin routes (loader is
@@ -86,7 +87,7 @@ export function apply(ctx: Context): void {
   //
   // `web` is acquired through ctx.inject rather than the plugin-level `inject`
   // list: only this takeover needs it, and its absence must not keep GitBar,
-  // the archive panel or the MCP manager from loading (the plugin-level list
+  // session deletion or the MCP manager from loading (the plugin-level list
   // would leave the whole plugin inactive).
   const searchEnabledNow = (): boolean => {
     const row = ctx.settings.describe().find(candidate => candidate.ns === UI_TWEAKS_SETTINGS_NAMESPACE)

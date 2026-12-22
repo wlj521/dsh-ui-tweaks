@@ -4,18 +4,18 @@
  * DSH 0.3.0 opens a real seat for these: the `settings.section.icon` list slot
  * renders one glyph per Settings nav row, addressed by the section's own id,
  * and keeps the shell's generic gear only for ids with nothing registered. So
- * each of this plugin's four sections (`ui-tweaks` / `archive` / `mcp` /
- * `search`) registers its own artwork here. An icon whose section is currently
+ * each of this plugin's three sections (`ui-tweaks` / `mcp` / `search`)
+ * registers its own artwork here. An icon whose section is currently
  * switched off is harmless: the shell only renders an icon whose id has a live
  * section row, and an unmatched id never renders.
  *
- * The archive and globe d-attributes are the host's own `IconArchiveOutline` /
- * `IconGlobeOutline` artwork, copied because `@deepseek-ai/dsh-client-ui-primitives`
+ * The globe d-attributes are the host's own `IconGlobeOutline` artwork, copied
+ * because `@deepseek-ai/dsh-client-ui-primitives`
  * is outside this plugin's `dsh.client.inject` whitelist. The sliders are a
  * THREE-track variant — the host's `IconSlidersTwoOutline` is what the
  * neighbouring 内置插件 / Plugins row already shows, and two identical glyphs
  * side by side would read as one icon twice — and the plug (no host
- * equivalent) follows the same 16px / 1.3px-stroke recipe, so all four read as
+ * equivalent) follows the same 16px / 1.3px-stroke recipe, so all three read as
  * shipped glyphs.
  * @module dsh-ui-tweaks/client/nav-icons
  */
@@ -24,10 +24,10 @@ import type { ReactElement } from 'react'
 import type { PropsRuntime } from '@deepseek-ai/dsh-client-ui-slots'
 
 /** The nav rows this plugin paints, keyed by the `settings.section` id they address. */
-export type NavIconKey = 'ui-tweaks' | 'archive' | 'mcp' | 'search'
+export type NavIconKey = 'ui-tweaks' | 'mcp' | 'search'
 
 /** One registration per owned section id, in nav order. */
-export const NAV_ICON_KEYS: readonly NavIconKey[] = ['ui-tweaks', 'archive', 'mcp', 'search']
+export const NAV_ICON_KEYS: readonly NavIconKey[] = ['ui-tweaks', 'mcp', 'search']
 
 /**
  * Path data of each glyph on the host's 16px grid: stroke-only shapes painted
@@ -43,13 +43,6 @@ const GLYPHS: Record<NavIconKey, ReactElement> = {
       <circle cx="10.5" cy="8" r="1.4" />
       <path d="M2.2 12h2.8M7.8 12h6" />
       <circle cx="6.4" cy="12" r="1.4" />
-    </>
-  ),
-  archive: (
-    <>
-      <path d="M13.5 2.5H2.5C1.94772 2.5 1.5 2.94772 1.5 3.5V4.5C1.5 5.05228 1.94772 5.5 2.5 5.5H13.5C14.0523 5.5 14.5 5.05228 14.5 4.5V3.5C14.5 2.94772 14.0523 2.5 13.5 2.5Z" />
-      <path d="M2.5 5.5V13.5C2.5 13.7652 2.60536 14.0196 2.79289 14.2071C2.98043 14.3946 3.23478 14.5 3.5 14.5H12.5C12.7652 14.5 13.0196 14.3946 13.2071 14.2071C13.3946 14.0196 13.5 13.7652 13.5 13.5V5.5" />
-      <path d="M6.5 9.5H9.5" />
     </>
   ),
   mcp: (

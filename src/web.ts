@@ -14,7 +14,7 @@ import type { Context } from '@deepseek-ai/cordis'
 // Type-only import activates the optional webServer Context declaration.
 import type {} from '@deepseek-ai/dsh-host-webserver'
 import { SettingsConflictError } from '@deepseek-ai/dsh-settings'
-import { UI_TWEAKS_SETTINGS_NAMESPACE } from './config.ts'
+import { UI_TWEAKS_SETTINGS_NAMESPACE, withLegacySessionDeleteFlag } from './config.ts'
 
 /** Exact route used by the browser Settings page. */
 export const SETTINGS_ROUTE = '/_dsh/ui-tweaks/settings'
@@ -188,7 +188,10 @@ export class UITweaksWebBackend {
     const descriptor = this.descriptor()
     return {
       writable: this.ctx.settings.writable,
-      value: descriptor.value,
+      // Fold the retired archiveManagerEnabled key into sessionDeleteEnabled
+      // when the new field was never explicitly set, so existing profiles keep
+      // their chosen switch state after the rename.
+      value: withLegacySessionDeleteFlag(descriptor.value, descriptor.user),
       revision: descriptor.revision,
     }
   }
@@ -221,7 +224,14 @@ export class UITweaksWebBackend {
       return
     }
     try {
-      if (parsed.action === 'set') {
+      if (parsed.action === 'set' && parsed.field === 'sessionDeleteEnabled') {
+        // Write the new field and retire the deprecated archiveManagerEnabled
+        // alias in the same mutation, so the profile keeps a single switch key.
+        await this.ctx.settings.mutate(UI_TWEAKS_SETTINGS_NAMESPACE, [
+          { op: 'set', path: ['sessionDeleteEnabled'], value: parsed.value },
+          { op: 'unset', path: ['archiveManagerEnabled'] },
+        ], parsed.expectedRevision)
+      } else if (parsed.action === 'set') {
         await this.ctx.settings.update(UI_TWEAKS_SETTINGS_NAMESPACE, { [parsed.field]: parsed.value }, parsed.expectedRevision)
       } else {
         await this.ctx.settings.mutate(UI_TWEAKS_SETTINGS_NAMESPACE, [{ op: 'unset', path: [parsed.field] }], parsed.expectedRevision)

@@ -463,7 +463,7 @@ export class GitBackend {
     if (name === undefined || name === '') return undefined
     // The Host service is `workspaceRegistry` (the browser-side one is named
     // `workspaces`, which a Host plugin can never resolve); its entities expose
-    // `path` / `title` getters. Same seam `ArchiveBackend` reads.
+    // `path` / `title` getters. Same seam `SessionDeleteBackend` reads.
     const registry = this.ctx.get('workspaceRegistry') as {
       list?: () => Array<{ path: string; title?: string }>
     } | undefined

@@ -13,8 +13,30 @@ import { GitBackend, parseNumstat, parseStatusHeader, parseStatusPorcelainZ } fr
 import { loadPatchDocument, updatePatchDocument } from '../lib/patch-file.js'
 import { RouteFailure, describeFailure } from '../lib/web.js'
 import { layoutDiffRows, visibleDiffRange } from '../src/client/diffwindow.ts'
-import { parseYamlConfig } from '../lib/mcp.js'
+import { MANAGER_CONFIG_KEYS, buildManagerConfig, parseYamlConfig } from '../lib/mcp.js'
 import { turnOutcomeProjectionDefinition } from '../lib/turn-outcome.js'
+import { Config, resolveConfig, withLegacySessionDeleteFlag } from '../lib/config.js'
+
+test('session delete switch replaces archiveManagerEnabled and keeps legacy profiles working', () => {
+  assert.equal(resolveConfig({}).sessionDeleteEnabled, false)
+  assert.equal(resolveConfig({ archiveManagerEnabled: true }).sessionDeleteEnabled, true)
+  assert.equal(resolveConfig({ sessionDeleteEnabled: false, archiveManagerEnabled: true }).sessionDeleteEnabled, false)
+  assert.equal(resolveConfig({ sessionDeleteEnabled: true }).sessionDeleteEnabled, true)
+
+  // The resolved schema value defaults the new field to false; the snapshot
+  // helper must still fold a legacy true in when the user never set the new one.
+  const resolved = { sessionDeleteEnabled: false, archiveManagerEnabled: true }
+  assert.equal(withLegacySessionDeleteFlag(resolved, { archiveManagerEnabled: true }).sessionDeleteEnabled, true)
+  assert.equal(withLegacySessionDeleteFlag(resolved, { archiveManagerEnabled: true, sessionDeleteEnabled: false }).sessionDeleteEnabled, false)
+  assert.equal(withLegacySessionDeleteFlag({ sessionDeleteEnabled: false }, { archiveManagerEnabled: true }).sessionDeleteEnabled, false)
+  assert.equal(withLegacySessionDeleteFlag({ sessionDeleteEnabled: true }, {}).sessionDeleteEnabled, true)
+
+  const parsed = Config({ archiveManagerEnabled: true })
+  assert.equal(parsed.sessionDeleteEnabled.get(), false)
+  assert.equal(parsed.archiveManagerEnabled.get(), true)
+  assert.equal(Config({}).sessionDeleteEnabled.get(), false)
+  assert.equal(Config({}).archiveManagerEnabled.get(), undefined)
+})
 
 test('MCP YAML keeps its hand-editable extra fields', () => {
   const input = parseYamlConfig([
@@ -39,6 +61,42 @@ test('MCP YAML keeps its hand-editable extra fields', () => {
     () => parseYamlConfig('serverName: demo\ntransport: stdio\ncommand: node\ncwd: 3\n'),
     /cwd/,
   )
+})
+
+test('MCP manager server config matches the mcp-manager server row fields', () => {
+  const previous = {
+    serverName: 'old', transport: 'streamable-http', url: 'https://old.example/mcp', headers: {},
+    oauth: { credentialKey: 'mcp-client/old' }, startupTimeoutMs: 15000, toolLoading: 'on-demand',
+  }
+  const next = buildManagerConfig({
+    id: 'mcp-server-demo', serverName: 'demo', transport: 'streamable-http', url: 'https://new.example/mcp',
+    headers: { Authorization: 'Bearer ${credential:DEMO_TOKEN}' }, disabled: false,
+  }, previous)
+  assert.equal(next.serverName, 'demo')
+  assert.equal(next.url, 'https://new.example/mcp')
+  assert.equal(next.startupTimeoutMs, 15000)
+  assert.equal(next.toolLoading, 'on-demand')
+  assert.deepEqual(next.oauth, previous.oauth)
+  assert.equal(next.failOnStartupError, undefined)
+  for (const key of Object.keys(next)) assert.ok(MANAGER_CONFIG_KEYS.includes(key), key)
+
+  const stdio = buildManagerConfig({
+    id: 'mcp-server-demo', serverName: 'demo', transport: 'stdio', command: 'node',
+    args: ['server.js'], env: { TOKEN: '${credential:DEMO_ENV_TOKEN}' }, disabled: false,
+  }, next)
+  assert.equal(stdio.command, 'node')
+  assert.deepEqual(stdio.args, ['server.js'])
+  assert.equal('url' in stdio, false)
+  assert.equal('headers' in stdio, false)
+  assert.equal('oauth' in stdio, false)
+  assert.equal('startupTimeoutMs' in stdio, true)
+})
+
+test('MCP YAML accepts mcp-manager server fields', () => {
+  const parsed = parseYamlConfig('serverName: demo\ntransport: streamable-http\nurl: https://example.com/mcp\ntoolLoading: on-demand\nstartupTimeoutMs: 9000\n')
+  assert.equal(parsed.toolLoading, 'on-demand')
+  assert.equal(parsed.startupTimeoutMs, 9000)
+  assert.throws(() => parseYamlConfig('serverName: demo\ntransport: stdio\ncommand: x\ntoolLoading: lazy\n'), /toolLoading/)
 })
 
 test('turn outcome projection validates its state instead of trusting it', () => {

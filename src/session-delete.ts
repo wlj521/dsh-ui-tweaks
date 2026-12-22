@@ -1,32 +1,24 @@
 /**
- * dsh-ui-tweaks — archive manager (host half).
+ * dsh-ui-tweaks — permanent session deletion (host half).
  *
- * The browser Archive manager (the "归档" settings section, shown when the
- * archiveManagerEnabled setting is on) lists archived sessions and offers
- * two per-session actions plus batch actions through this same-origin route:
+ * DSH ships its own archive / unarchive UI, so this plugin no longer lists,
+ * restores or batch-deletes archived sessions. What remains is the **删除会话**
+ * row in a sidebar session's "…" menu: a PERMANENT delete that removes the
+ * session's durable log, workspace accounting, archive-set entry and caches
+ * through this same-origin route.
  *
- * - **restore** / **restore-all**: move a session out of the archive set. The
- *   session log and its workspace accounting slot are kept untouched, so the
- *   conversation reappears in the normal sidebar list.
- * - **delete** / **delete-all**: PERMANENTLY delete a session — its durable
- *   JSONL log is removed from disk, it is detached from every workspace's
- *   accounting, removed from the archive set, dropped from the workspace
- *   registry's in-memory header index, and best-effort-cleaned from the
- *   session projection cache. Only a genuinely RUNNING agent is refused;
- *   opened-but-idle sessions are also removed from the in-memory SessionStore
- *   so they vanish from the live list immediately (the host relays
- *   `session/disposed` as `host/session-removed`).
- *
- * DSH has no public API for either operation. The archive set lives in the
- * `workspace` storage domain's global singleton (the same record
- * `WorkspaceRegistry` keeps in memory), so this backend writes the filtered
- * set through the live domain handle (`ctx.storageDomain.get('workspace')`)
- * and keeps the registry's in-memory cache coherent in the same write, so the
- * registry's next mutation cannot resurrect a restored id. Session-log
- * deletion uses the persistence backend's own locator (`findLog`) so only the
- * exact encoded session directory is removed; workspace accounting removal
- * uses the registry's public `WorkspaceEntity.detachSession`.
- * @module dsh-ui-tweaks/archive
+ * DSH has no public session-delete API. A delete therefore:
+ * - refuses a genuinely RUNNING agent (an opened-but-idle one is cancelled and
+ *   awaited first, so most sessions stay deletable);
+ * - detaches the session from the in-memory SessionStore FIRST, so its flush
+ *   cannot recreate the log that is about to be removed;
+ * - locates and removes the exact per-session log directory through the
+ *   persistence backend's own locator (`findLog` / `stat`);
+ * - calls the public `WorkspaceEntity.detachSession` for every workspace,
+ *   removes the id from the durable archive set (syncing the registry's
+ *   in-memory cache), and forgets it in the registry's header index;
+ * - best-effort-clears the session projection cache.
+ * @module dsh-ui-tweaks/session-delete
  */
 
 import { rm } from 'node:fs/promises'
@@ -57,37 +49,17 @@ async function withDeadline<T>(promise: Promise<T>, ms: number, what: string): P
   }
 }
 
-/** Exact route used by the browser Archive panel. */
-export const ARCHIVE_ROUTE = '/_dsh/ui-tweaks/archive'
+/** Exact route used by the browser "删除会话" menu row. */
+export const SESSION_DELETE_ROUTE = '/_dsh/ui-tweaks/session-delete'
 
-/** Public Archive snapshot. Only session ids cross this boundary — the browser
- * enriches them with titles / paths from its own session list feed. */
-export interface ArchiveSnapshot {
-  archivedSessionIds: string[]
-}
-
-/** Outcome of a batch delete: what was removed, and why the rest stayed. */
-export interface ArchiveBatchReport {
-  deleted: number
-  skipped: number
-  failed: Array<{ id: string; reason: string }>
-}
-
-interface SessionRequest {
-  action: 'restore' | 'delete'
+interface SessionDeleteRequest {
   sessionId: string
 }
 
-interface BatchRequest {
-  action: 'restore-all' | 'delete-all'
-}
-
-type ArchiveRequest = SessionRequest | BatchRequest
-
 /** Structural face of the workspace registry this backend needs. The registry
  * caches the domain global in `state` (a private field — the cast is
- * deliberate, see {@link ArchiveBackend.writeArchiveSet}); the entities expose
- * the public {@link WorkspaceEntity} API. */
+ * deliberate, see {@link SessionDeleteBackend.removeFromArchiveSet}); the
+ * entities expose the public {@link WorkspaceEntity} API. */
 interface WorkspaceRegistryLike {
   readonly archivedSessionIds: readonly string[]
   readonly list: () => ReadonlyArray<{
@@ -135,19 +107,15 @@ export class SessionLiveError extends Error {
   }
 }
 
-function parseRequest(value: unknown): ArchiveRequest {
+function parseRequest(value: unknown): SessionDeleteRequest {
   if (!isRecord(value)) throw new TypeError('request body must be an object')
-  if (value.action === 'restore' || value.action === 'delete') {
-    const sessionId = value.sessionId
-    if (typeof sessionId !== 'string' || sessionId.length === 0) throw new TypeError('sessionId must be a non-empty string')
-    return { action: value.action, sessionId }
-  }
-  if (value.action === 'restore-all' || value.action === 'delete-all') return { action: value.action }
-  throw new TypeError('action must be "restore", "delete", "restore-all" or "delete-all"')
+  const sessionId = value.sessionId
+  if (typeof sessionId !== 'string' || sessionId.length === 0) throw new TypeError('sessionId must be a non-empty string')
+  return { sessionId }
 }
 
-/** Same-origin Archive read/write handler. */
-export class ArchiveBackend {
+/** Same-origin permanent session-delete handler. */
+export class SessionDeleteBackend {
   constructor(private readonly ctx: Context) {}
 
   private registry(): WorkspaceRegistryLike | undefined {
@@ -158,53 +126,28 @@ export class ArchiveBackend {
     return this.ctx.get('storageDomain') as unknown as StorageDomainLike | undefined
   }
 
-  private snapshot(): ArchiveSnapshot {
-    const archivedSessionIds = [...(this.registry()?.archivedSessionIds ?? [])]
-    return { archivedSessionIds }
-  }
-
-  /** Remove one (or all) ids from the durable archive set, syncing the
-   * registry's in-memory cache in the same write. */
-  private async writeArchiveSet(
-    registry: WorkspaceRegistryLike,
-    keep: (id: string) => boolean,
-  ): Promise<void> {
+  /** Remove one id from the durable archive set, syncing the registry's
+   * in-memory cache in the same write so its next mutation cannot resurrect it. */
+  private async removeFromArchiveSet(sessionId: string): Promise<void> {
+    const registry = this.registry()
+    if (registry === undefined || !registry.archivedSessionIds.includes(sessionId)) return
     const global = this.storageDomain()?.get('workspace')?.global
     if (global === undefined) throw new RouteFailure('workspace storage domain is unavailable', 503, 'storage-unavailable')
     const state = workspaceDomainState.parse(global.get())
     const next = {
       ...state,
-      archivedSessionIds: state.archivedSessionIds.filter(keep),
+      archivedSessionIds: state.archivedSessionIds.filter(id => id !== sessionId),
     }
     if (next.archivedSessionIds.length === state.archivedSessionIds.length) return
     await global.set(next)
-    // Keep the registry's in-memory cache coherent so its next write (e.g.
-    // another archive, a workspace create) does not resurrect the ids.
     registry.state = next
-  }
-
-  /** Restore one session: remove it from the durable archive set. */
-  private async restore(sessionId: string): Promise<void> {
-    const registry = this.registry()
-    if (registry === undefined) throw new RouteFailure('workspace registry is unavailable', 503, 'registry-unavailable')
-    if (!registry.archivedSessionIds.includes(sessionId)) return
-    await this.writeArchiveSet(registry, id => id !== sessionId)
-  }
-
-  /** Restore every archived session at once. */
-  private async restoreAll(): Promise<void> {
-    const registry = this.registry()
-    if (registry === undefined) throw new RouteFailure('workspace registry is unavailable', 503, 'registry-unavailable')
-    if (registry.archivedSessionIds.length === 0) return
-    await this.writeArchiveSet(registry, () => false)
   }
 
   /** Permanently delete one session: log, accounting, archive set, and caches. */
   private async deleteSession(sessionId: string): Promise<void> {
     // Refuse only a genuinely RUNNING agent. Sessions that were merely opened
-    // (and archived) stay attached to the in-memory SessionStore while idle —
-    // refusing every attached session would make most archived sessions
-    // undeletable.
+    // stay attached to the in-memory SessionStore while idle — refusing every
+    // attached session would make most sessions undeletable.
     const agents = this.ctx.get('agents') as unknown as {
       get(id: string): { status: 'idle' | 'running'; cancel(cause: unknown): void; whenIdle(): Promise<void> } | undefined
     } | undefined
@@ -247,7 +190,7 @@ export class ArchiveBackend {
       for (const workspace of registry.list()) {
         if (workspace.sessionIds.includes(sessionId)) await workspace.detachSession(sessionId)
       }
-      await this.writeArchiveSet(registry, id => id !== sessionId)
+      await this.removeFromArchiveSet(sessionId)
       registry.headers?.delete(sessionId)
       registry.sessionPaths?.delete(sessionId)
     }
@@ -300,48 +243,18 @@ export class ArchiveBackend {
     return dir
   }
 
-  /** Permanently delete every archived session (live ones are skipped). */
-  private async deleteAll(): Promise<ArchiveBatchReport> {
-    const registry = this.registry()
-    if (registry === undefined) throw new RouteFailure('workspace registry is unavailable', 503, 'registry-unavailable')
-    const archived = [...registry.archivedSessionIds]
-    let deleted = 0
-    const failed: Array<{ id: string; reason: string }> = []
-    for (const id of archived) {
-      try {
-        await this.deleteSession(id)
-        deleted += 1
-      } catch (error) {
-        // Keep the reason: "3 skipped" alone left the user with no idea which
-        // sessions survived or why.
-        failed.push({ id, reason: messageOf(error) })
-        this.ctx.logger.warn('dsh-ui-tweaks archive delete skipped %s: %s', id, messageOf(error))
-      }
-    }
-    return { deleted, skipped: failed.length, failed }
-  }
-
-  /** Handle the exact Archive route. */
+  /** Handle the exact session-delete route (POST only). */
   async handle(req: IncomingMessage, res: ServerResponse): Promise<void> {
-    if (req.method === 'GET') {
-      try {
-        json(res, 200, { ok: true, value: this.snapshot() })
-      } catch (error) {
-        this.ctx.logger.warn('dsh-ui-tweaks Archive snapshot failed: %s', messageOf(error))
-        requestError(res, 503, 'archive-unavailable', 'UI Tweaks archive is unavailable')
-      }
-      return
-    }
     if (req.method !== 'POST') {
-      res.setHeader('Allow', 'GET, POST')
-      requestError(res, 405, 'method-not-allowed', 'Use GET or POST')
+      res.setHeader('Allow', 'POST')
+      requestError(res, 405, 'method-not-allowed', 'Use POST')
       return
     }
     if (!sameOriginPost(req)) {
       requestError(res, 403, 'origin-rejected', 'The request must originate from this DSH Web application')
       return
     }
-    let request: ArchiveRequest
+    let request: SessionDeleteRequest
     try {
       request = parseRequest(await readJson(req))
     } catch (error) {
@@ -349,18 +262,11 @@ export class ArchiveBackend {
       return
     }
     try {
-      if (request.action === 'restore') await this.restore(request.sessionId)
-      else if (request.action === 'restore-all') await this.restoreAll()
-      else if (request.action === 'delete') await this.deleteSession(request.sessionId)
-      else {
-        const batch = await this.deleteAll()
-        json(res, 200, { ok: true, value: { ...this.snapshot(), batch } })
-        return
-      }
-      json(res, 200, { ok: true, value: this.snapshot() })
+      await this.deleteSession(request.sessionId)
+      json(res, 200, { ok: true, value: { deleted: true } })
     } catch (error) {
       const live = error instanceof SessionLiveError
-      this.ctx.logger.warn('dsh-ui-tweaks Archive mutation failed: %s', messageOf(error))
+      this.ctx.logger.warn('dsh-ui-tweaks session delete failed: %s', messageOf(error))
       if (live) requestError(res, 409, 'session-live', messageOf(error))
       else requestFailure(res, error)
     }
@@ -368,18 +274,18 @@ export class ArchiveBackend {
 }
 
 /**
- * Attach the Archive route whenever a webServer service is present.
+ * Attach the session-delete route whenever a webServer service is present.
  * @param ctx - plugin context owning route effects.
- * @param backend - Archive handler.
+ * @param backend - session-delete handler.
  */
-export function installArchiveWeb(ctx: Context, backend: ArchiveBackend): void {
+export function installSessionDeleteWeb(ctx: Context, backend: SessionDeleteBackend): void {
   ctx.inject(['webServer'], (webCtx) => {
     webCtx.effect(() => {
       return webCtx.webServer.register({
         kind: 'exact',
-        path: ARCHIVE_ROUTE,
+        path: SESSION_DELETE_ROUTE,
         handler: (req, res) => backend.handle(req, res),
       })
-    }, 'dsh-ui-tweaks: Archive routes')
+    }, 'dsh-ui-tweaks: session delete route')
   })
 }

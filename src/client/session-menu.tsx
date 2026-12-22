@@ -10,16 +10,18 @@
  * them by its own `order` and joins the menu's DOM-driven keyboard walk as a
  * plain `role="menuitem"` button.
  *
- * The action is the SAME permanent delete the Archive settings section
- * exposes: the host has no session-delete API at any layer (client services,
- * RPC, the persistence seam), so the row posts to the plugin's own same-origin
- * archive route (`/_dsh/ui-tweaks/archive`, `{ action: 'delete' }`).
+ * The host has no session-delete API at any layer (client services, RPC, the
+ * persistence seam), so the row posts to the plugin's own same-origin
+ * session-delete route (`/_dsh/ui-tweaks/session-delete`, `{ sessionId }`).
+ * DSH ships its own archive / unarchive UI; this row is the plugin's only
+ * session-lifecycle action, and the `sessionDeleteEnabled` toggle controls it
+ * alone.
  *
  * Two clicks, no dialog: the first arms the row ("确认删除?"), the second one
- * deletes. The armed state expires after {@link CONFIRM_TIMEOUT_MS}, mirroring
- * the Archive panel's own two-step delete. A running session is refused by the
- * server (`session-live`) — the menu then stays OPEN and the reason is printed
- * under the row, because a closed menu could not show it.
+ * deletes. The armed state expires after {@link CONFIRM_TIMEOUT_MS}. A running
+ * session is refused by the server (`session-live`) — the menu then stays OPEN
+ * and the reason is printed under the row, because a closed menu could not
+ * show it.
  *
  * The row reproduces `ui-primitives`' `MenuItemButton` markup and styling
  * (that package is outside this plugin's `dsh.client.inject` whitelist, so the
@@ -34,7 +36,7 @@ import type { InjectFace, PropsLocale, PropsRuntime } from '@deepseek-ai/dsh-cli
 // `sidebar.workspaces.session.menu.item` contract this entry fills.
 import type {} from '@deepseek-ai/dsh-client-ui-workspace/client'
 import type { SettingsClient } from './index.tsx'
-import { archiveErrorCode, deleteSessionForever, refreshSessions } from './archive.tsx'
+import { deleteSessionForever, refreshSessions, sessionDeleteErrorCode } from './session-delete.ts'
 
 /** Registration id: package-namespaced, so it never shadows a shipped row. */
 export const SESSION_DELETE_MENU_ID = 'dsh-ui-tweaks/session-delete'
@@ -47,7 +49,7 @@ const CONFIRM_TIMEOUT_MS = 3000
 
 /** Business share this entry's own inject face hands the component. */
 export interface SessionDeleteInjected {
-  /** Injected: the ui-tweaks settings store (reads `archiveManagerEnabled`). */
+  /** Injected: the ui-tweaks settings store (gates the row via `sessionDeleteEnabled`). */
   controller: SettingsClient
   /** Injected: the client sessions service, re-pulled after a delete. */
   sessionsService: ISessions
@@ -125,8 +127,8 @@ export function SessionDeleteMenuItem({ sessionId, useMenuOpenState, sessionsSer
   const [busy, setBusy] = useState(false)
   const [note, setNote] = useState<string | null>(null)
 
-  // Disarm on timeout, like the Archive panel's own two-step delete. The row
-  // unmounts with the menu, so leaving the menu clears the state anyway.
+  // Disarm on timeout. The row unmounts with the menu, so leaving the menu
+  // clears the state anyway.
   useEffect(() => {
     if (!confirming) return
     const timer = window.setTimeout(() => { setConfirming(false) }, CONFIRM_TIMEOUT_MS)
@@ -150,7 +152,7 @@ export function SessionDeleteMenuItem({ sessionId, useMenuOpenState, sessionsSer
     }).catch((reason: unknown) => {
       setBusy(false)
       // Keep the menu open: the reason has to stay readable.
-      setNote(archiveErrorCode(reason) === 'session-live' ? t('menuDeleteRunning') : t('menuDeleteFailed'))
+      setNote(sessionDeleteErrorCode(reason) === 'session-live' ? t('menuDeleteRunning') : t('menuDeleteFailed'))
     })
   }
 

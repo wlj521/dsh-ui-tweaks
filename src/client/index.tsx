@@ -49,7 +49,6 @@ import type {} from '@deepseek-ai/dsh-client-ui-workspace/client'
 import type { PropsRuntime } from '@deepseek-ai/dsh-client-ui-slots'
 import { BranchChipEntry, DiffPanel, DiffTabTitle, GitWarmup, HeroBranchChipEntry, installGitBarStyles } from './gitbar.tsx'
 import { DiffIcon } from './icons.tsx'
-import { ArchiveSection, installArchiveStyles } from './archive.tsx'
 import { SessionDeleteMenuItem, installSessionMenuStyles, SESSION_DELETE_MENU_ID, SESSION_DELETE_MENU_ORDER } from './session-menu.tsx'
 import { McpSection, installMcpStyles } from './mcp.tsx'
 import { installSearchStyles, SEARCH_ROUTE, SearchSection } from './search.tsx'
@@ -165,8 +164,8 @@ interface TweaksValue {
   bingMarket?: string
   /** Whether the GitBar (branch / diff / commit pills) is shown. */
   gitBarEnabled?: boolean
-  /** Whether the Archive manager (sidebar entry above Settings) is shown. */
-  archiveManagerEnabled?: boolean
+  /** Whether the "删除会话" row is shown in the sidebar session menu. */
+  sessionDeleteEnabled?: boolean
   /** Whether the MCP manager (Settings page listing MCP servers) is shown. */
   mcpManagerEnabled?: boolean
   /** Whether the web-search takeover + 搜索 settings page are enabled. */
@@ -200,7 +199,7 @@ interface ResolvedTweaks {
   searchEngine: string
   bingMarket: string
   gitBarEnabled: boolean
-  archiveManagerEnabled: boolean
+  sessionDeleteEnabled: boolean
   mcpManagerEnabled: boolean
   searchEnabled: boolean
   initCommandEnabled: boolean
@@ -223,7 +222,7 @@ interface UITweaksSnapshot {
 const en = {
   nav: 'UI Tweaks',
   settingsTitle: 'UI Tweaks',
-  settingsIntro: 'Tune the conversation UI — theme and layout, plus optional features: git bar, archive & MCP managers and the /init command. Changes apply live. Code font size lives in DSH\u2019s own Appearance settings.',
+  settingsIntro: 'Tune the conversation UI — theme and layout, plus optional features: git bar, session deletion, the MCP manager and the /init command. Changes apply live. Code font size lives in DSH\u2019s own Appearance settings.',
   sectionLayout: 'Layout',
   sectionFeatures: 'Features',
   theme: 'Theme',
@@ -294,12 +293,12 @@ const en = {
   gitBarHint: 'Branch / diff pills above the input inside git repos, with branch management and commit & push; auto-hidden outside git.',
   gitBarOn: 'On',
   gitBarOff: 'Off',
-  archiveManager: 'Archive manager',
-  archiveManagerHint: 'An Archive settings page to restore or permanently delete archived sessions.',
-  archiveManagerOn: 'On',
-  archiveManagerOff: 'Off',
+  sessionDelete: 'Delete session',
+  sessionDeleteHint: 'Adds a “Delete session” row to each sidebar session’s “…” menu: it permanently deletes that session’s log and records (irreversible); a running session is refused.',
+  sessionDeleteOn: 'On',
+  sessionDeleteOff: 'Off',
   mcpManager: 'MCP manager',
-  mcpManagerHint: 'An MCP settings page listing server status and quick actions; edit and restart them.',
+  mcpManagerHint: 'An MCP settings page listing server status and quick actions. Shares its server list with Plugins → Connectors → Custom MCP servers.',
   mcpManagerOn: 'On',
   mcpManagerOff: 'Off',
   mcpNav: 'MCP manager',
@@ -325,8 +324,8 @@ const en = {
   mcpYamlTab: 'YAML',
   mcpYamlHint: 'Fill in the MCP config directly (serverName / transport / command / args / env / toolCallTimeoutMs / url / headers …). It is validated before saving.',
   mcpYamlPlaceholder: 'serverName: my-server\ntransport: stdio\ncommand: npx\nargs:\n  - "-y"\n  - "@some/mcp-server"\nenv:\n  KEY: value\ntoolCallTimeoutMs: 60000',
-  mcpFieldId: 'Instance ID',
-  mcpFieldIdHint: 'Loader entry id (letters, digits, - and _ only); it must be unique.',
+  mcpFieldId: 'Row ID',
+  mcpFieldIdHint: 'Loader row id. New servers are named mcp-server-<name>, like the Connectors tab.',
   mcpFieldName: 'Name',
   mcpFieldNameHint: 'Tool namespace `mcp__<name>__*`; letters, digits, - and _ (1–32).',
   mcpFieldType: 'Type',
@@ -400,22 +399,9 @@ const en = {
   bodyApproval: '⏸ {title} is waiting for your approval.',
   bodyPlan: '📋 {title} has a plan awaiting your review.',
   bodyQuestion: '❓ {title} asked you a question.',
-  mcpServerDetail: 'Servers are stored in this profile’s cordis.patch.yml; changes apply live.',
-  archiveNav: 'Archive manager',
-  archiveTitle: 'Archived sessions',
-  archiveEmpty: 'No archived sessions.',
-  archiveRestore: 'Restore',
-  archiveRestoring: 'Working…',
-  archiveDelete: 'Delete',
-  archiveDeleteAll: 'Delete all',
-  archiveRestoreAll: 'Restore all',
-  archiveCount: 'sessions',
-  archiveUnavailable: 'Archive unavailable.',
-  archiveLiveError: 'This session is running; close it before permanently deleting it.',
-  archiveSkipped: 'Deleted {deleted}; {count} could not be removed: {reason}',
-  archiveDisabledHint: 'Archive management is off. Turn it on in 界面调整 (UI Tweaks) to restore or permanently delete archived sessions here.',
-  archiveEnable: 'Enable archive management',
-  archiveRestored: 'Restored.',
+  mcpServerDetail: 'Shares the same server list as Plugins → Connectors → Custom MCP servers; changes apply live.',
+  mcpLegacyBadge: 'Legacy',
+  mcpLegacyHint: 'A dsh-mcp-client row written by an older version of this plugin; the Connectors tab does not list it.',
   menuDeleteSession: 'Delete session',
   menuDeleteConfirm: 'Delete session?',
   menuDeleting: 'Deleting…',
@@ -492,7 +478,7 @@ type LocaleKey = keyof typeof en
 const zh: Record<LocaleKey, string> = {
   nav: '界面调整',
   settingsTitle: '界面调整',
-  settingsIntro: '调整对话界面——主题与布局，以及 Git 状态栏、归档 / MCP 管理、/init 命令等功能开关，修改即时生效。代码字号请到 DSH 自带的「外观」设置里调整。',
+  settingsIntro: '调整对话界面——主题与布局，以及 Git 状态栏、删除会话、MCP 管理、/init 命令等功能开关，修改即时生效。代码字号请到 DSH 自带的「外观」设置里调整。',
   sectionLayout: '布局',
   sectionFeatures: '功能',
   theme: '主题',
@@ -563,12 +549,12 @@ const zh: Record<LocaleKey, string> = {
   gitBarHint: 'git 仓库内时在输入框上方显示 分支 / 差异 胶囊，支持分支管理与提交推送；非 git 目录自动隐藏。',
   gitBarOn: '开启',
   gitBarOff: '关闭',
-  archiveManager: '归档管理',
-  archiveManagerHint: '在设置中显示「归档」页面：恢复或彻底删除已归档会话。',
-  archiveManagerOn: '开启',
-  archiveManagerOff: '关闭',
+  sessionDelete: '删除会话',
+  sessionDeleteHint: '在侧边栏会话行的「…」菜单里显示「删除会话」入口：彻底删除会话日志与记录，不可恢复；运行中的会话会被拒绝。',
+  sessionDeleteOn: '开启',
+  sessionDeleteOff: '关闭',
   mcpManager: 'MCP 管理',
-  mcpManagerHint: '在设置中显示「MCP 管理」页面：查看服务器状态并进行启停、编辑等操作。',
+  mcpManagerHint: '在设置中显示「MCP 管理」页面：查看服务器状态并进行启停、编辑等操作。服务器列表与「插件 → 连接器 → 自定义 MCP 服务器」共用。',
   mcpManagerOn: '开启',
   mcpManagerOff: '关闭',
   mcpNav: 'MCP 管理',
@@ -594,8 +580,8 @@ const zh: Record<LocaleKey, string> = {
   mcpYamlTab: 'YAML',
   mcpYamlHint: '直接填写 MCP 配置（serverName / transport / command / args / env / toolCallTimeoutMs / url / headers …），保存前会校验格式。',
   mcpYamlPlaceholder: 'serverName: my-server\ntransport: stdio\ncommand: npx\nargs:\n  - "-y"\n  - "@some/mcp-server"\nenv:\n  KEY: value\ntoolCallTimeoutMs: 60000',
-  mcpFieldId: '实例 ID',
-  mcpFieldIdHint: '加载器条目 ID（仅字母、数字、- 和 _），需唯一。',
+  mcpFieldId: '行 ID',
+  mcpFieldIdHint: '加载器行 ID。新建时按连接器规则自动使用 mcp-server-<名称>。',
   mcpFieldName: '名称',
   mcpFieldNameHint: '工具命名空间 `mcp__<名称>__*`；字母、数字、- 和 _（1–32 字符）。',
   mcpFieldType: '类型',
@@ -669,22 +655,9 @@ const zh: Record<LocaleKey, string> = {
   bodyApproval: '⏸ 「{title}」正在等待你的审批。',
   bodyPlan: '📋 「{title}」有计划待确认。',
   bodyQuestion: '❓ 「{title}」向你提问了。',
-  mcpServerDetail: '服务器配置保存在当前 profile 的 cordis.patch.yml 中，修改会实时生效。',
-  archiveNav: '归档管理',
-  archiveTitle: '已归档会话',
-  archiveEmpty: '暂无归档会话。',
-  archiveRestore: '恢复',
-  archiveRestoring: '处理中…',
-  archiveDelete: '删除',
-  archiveDeleteAll: '全部删除',
-  archiveRestoreAll: '全部恢复',
-  archiveCount: '个会话',
-  archiveUnavailable: '归档暂不可用。',
-  archiveLiveError: '该会话正在运行，无法彻底删除，请先关闭该会话。',
-  archiveSkipped: '已删除 {deleted} 个；{count} 个未能删除：{reason}',
-  archiveDisabledHint: '归档管理尚未开启。在「界面调整」中开启“归档管理”后，可在此查看、恢复或彻底删除已归档会话。',
-  archiveEnable: '开启归档管理',
-  archiveRestored: '已恢复。',
+  mcpServerDetail: '与「插件 → 连接器 → 自定义 MCP 服务器」共用同一份服务器列表，修改会实时生效。',
+  mcpLegacyBadge: '旧版',
+  mcpLegacyHint: '旧版本插件写入的 dsh-mcp-client 行，连接器不会列出它。',
   menuDeleteSession: '删除会话',
   menuDeleteConfirm: '确认删除？',
   menuDeleting: '删除中…',
@@ -776,7 +749,7 @@ function resolveValue(value: TweaksValue | undefined): ResolvedTweaks {
     searchEngine: value?.searchEngine ?? 'bing',
     bingMarket: value?.bingMarket ?? 'zh-CN',
     gitBarEnabled: value?.gitBarEnabled ?? false,
-    archiveManagerEnabled: value?.archiveManagerEnabled ?? false,
+    sessionDeleteEnabled: value?.sessionDeleteEnabled ?? false,
     mcpManagerEnabled: value?.mcpManagerEnabled ?? false,
     searchEnabled: value?.searchEnabled ?? false,
     initCommandEnabled: value?.initCommandEnabled ?? false,
@@ -1456,7 +1429,7 @@ export class SettingsClient {
   }
 }
 
-/** Required client services: slots (settings.section), locale, sessions (git bar, archive, notifier), the slash-command registry, the scope-addressed conversation face, the unified session-status source, and workspace navigation. The right-sidebar tab registry (diff tab) is resolved lazily — older hosts without it still load everything else. */
+/** Required client services: slots (settings.section), locale, sessions (git bar, session deletion, notifier), the slash-command registry, the scope-addressed conversation face, the unified session-status source, and workspace navigation. The right-sidebar tab registry (diff tab) is resolved lazily — older hosts without it still load everything else. */
 export const inject = ['slots', 'locale', 'sessions', 'commandUi', 'conversation', 'uiSession', 'uiSession.sessionStatus', 'uiWorkspace']
 
 /**
@@ -1686,8 +1659,8 @@ function SettingsSection({ controller, t }: SettingsSectionProps) {
     void controller.set('gitBarEnabled', value).then(() => { setStatus('applied') }).catch(() => { setStatus('unavailable') })
   }
 
-  const setArchiveManager = (value: boolean): void => {
-    void controller.set('archiveManagerEnabled', value).then(() => { setStatus('applied') }).catch(() => { setStatus('unavailable') })
+  const setSessionDelete = (value: boolean): void => {
+    void controller.set('sessionDeleteEnabled', value).then(() => { setStatus('applied') }).catch(() => { setStatus('unavailable') })
   }
 
   const setMcpManager = (value: boolean): void => {
@@ -1963,11 +1936,11 @@ function SettingsSection({ controller, t }: SettingsSectionProps) {
         </div>
         <div className="dut-field">
           <div className="dut-field-top">
-            <span className="dut-label">{t('archiveManager')}<Hint text={t('archiveManagerHint')} /></span>
+            <span className="dut-label">{t('sessionDelete')}<Hint text={t('sessionDeleteHint')} /></span>
             <div className="dut-controls">
               <div className="dut-seg">
-                <button type="button" className={resolved.archiveManagerEnabled ? 'dut-seg-active' : ''} disabled={!writable} onClick={() => { setArchiveManager(true) }}>{t('archiveManagerOn')}</button>
-                <button type="button" className={!resolved.archiveManagerEnabled ? 'dut-seg-active' : ''} disabled={!writable} onClick={() => { setArchiveManager(false) }}>{t('archiveManagerOff')}</button>
+                <button type="button" className={resolved.sessionDeleteEnabled ? 'dut-seg-active' : ''} disabled={!writable} onClick={() => { setSessionDelete(true) }}>{t('sessionDeleteOn')}</button>
+                <button type="button" className={!resolved.sessionDeleteEnabled ? 'dut-seg-active' : ''} disabled={!writable} onClick={() => { setSessionDelete(false) }}>{t('sessionDeleteOff')}</button>
               </div>
             </div>
           </div>
@@ -2183,7 +2156,6 @@ function installConditionalSection(
 export function apply(ctx: ClientContext): void {
   ctx.effect(installBaseStyles, 'dsh-ui-tweaks: base styles')
   ctx.effect(installGitBarStyles, 'dsh-ui-tweaks: gitbar styles')
-  ctx.effect(installArchiveStyles, 'dsh-ui-tweaks: archive styles')
   ctx.effect(installMcpStyles, 'dsh-ui-tweaks: mcp styles')
   ctx.effect(installSearchStyles, 'dsh-ui-tweaks: search styles')
   ctx.effect(installSelectMenuStyles, 'dsh-ui-tweaks: select menu styles')
@@ -2198,7 +2170,7 @@ export function apply(ctx: ClientContext): void {
   // DSH 0.3.0 gives nav glyphs a real seat (`settings.section.icon`, a list
   // slot addressed by the section's own id), so each of this plugin's sections
   // supplies its own artwork instead of the shell's generic gear. Icons are
-  // registered for all four ids unconditionally: an id with no live section row
+  // registered for all three ids unconditionally: an id with no live section row
   // simply never renders, which keeps this independent of the conditional
   // section choreography below.
   ctx.slots.inject('settings.section.icon', () => {
@@ -2350,32 +2322,18 @@ export function apply(ctx: ClientContext): void {
     inject: () => ({ controller }),
   }, HeroBranchChipEntry))
 
-  // Archive manager: a Settings section ("归档") that lists archived sessions
-  // and can restore or permanently delete them. Registered only while the
-  // archiveManagerEnabled toggle in the UI Tweaks section is on, so the nav
-  // row appears / disappears live with the switch (the settings shell
-  // projects its nav from the section ledger).
-  installConditionalSection(ctx, controller, (value) => value?.archiveManagerEnabled === true, () => ctx.slots.register({
-    name: 'settings.section',
-    id: 'archive',
-    order: 50,
-    label: () => t('archiveNav'),
-    locale: NS,
-    inject: () => ({ controller, t, sessionsService: ctx.sessions }),
-  }, ArchiveSection))
-
   // Session row "..." menu: a "删除会话" row that permanently deletes the
   // session with a two-click confirm, registered into the host's
   // `sidebar.workspaces.session.menu.item` list so it sits right after the
-  // shipped pin / rename / fork / archive rows. It is the same delete the
-  // Archive section performs (the host has no session-delete API), and it
-  // rides the SAME `archiveManagerEnabled` switch, so the two entry points
-  // come and go together.
+  // shipped pin / rename / fork / archive rows. The host has no session-delete
+  // API, so the row posts to this plugin's same-origin session-delete route.
+  // The `sessionDeleteEnabled` toggle is the ONLY thing that controls it —
+  // archiving / restoring is DSH's own built-in feature now, not this plugin's.
   ctx.effect(() => {
     let disposeEntry: (() => void) | undefined
     let disposeStyles: (() => void) | undefined
     const sync = (): void => {
-      const enabled = controller.getSnapshot().value?.archiveManagerEnabled === true
+      const enabled = controller.getSnapshot().value?.sessionDeleteEnabled === true
       if (enabled && disposeEntry === undefined) {
         disposeStyles = installSessionMenuStyles()
         // The slot is declared by ui-workspace; on a host without it the

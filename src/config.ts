@@ -69,9 +69,16 @@ export interface UITweaksConfig {
    */
   gitBarEnabled?: boolean
   /**
-   * Whether the Archive manager is shown: the "归档" Settings page that lists
-   * archived sessions and can restore or permanently delete them. Off by
-   * default; users turn it on in Settings.
+   * Whether the "删除会话" row is shown in each sidebar session's "…" menu.
+   * The row permanently deletes that session's log and records. Off by
+   * default; users turn it on in Settings. DSH ships its own archive /
+   * unarchive UI, so this plugin no longer has an archive management page.
+   */
+  sessionDeleteEnabled?: boolean
+  /**
+   * @deprecated Legacy name for `sessionDeleteEnabled`, kept so an existing
+   * profile keeps its chosen switch state. Only honoured when
+   * `sessionDeleteEnabled` was never set.
    */
   archiveManagerEnabled?: boolean
   /**
@@ -186,8 +193,8 @@ export const DEFAULT_GLOW_STRENGTH: GlowStrength = 'subtle'
 /** GitBar defaults to off; users turn it on in Settings. */
 export const DEFAULT_GITBAR_ENABLED = false
 
-/** Archive manager defaults to off; users turn it on in Settings. */
-export const DEFAULT_ARCHIVE_MANAGER_ENABLED = false
+/** The session-delete menu row defaults to off; users turn it on in Settings. */
+export const DEFAULT_SESSION_DELETE_ENABLED = false
 
 /** MCP manager defaults to off; users turn it on in Settings. */
 export const DEFAULT_MCP_MANAGER_ENABLED = false
@@ -226,7 +233,10 @@ export const Config = z.object({
   searchEngine: z.union(['bing', 'ddg', 'exa', 'tavily', 'keenable', 'perplexity', 'deepseek'] as const).default(DEFAULT_SEARCH_ENGINE).volatile(),
   bingMarket: z.union(BING_MARKET_OPTIONS).default(DEFAULT_BING_MARKET).volatile(),
   gitBarEnabled: z.boolean().default(DEFAULT_GITBAR_ENABLED).volatile(),
-  archiveManagerEnabled: z.boolean().default(DEFAULT_ARCHIVE_MANAGER_ENABLED).volatile(),
+  sessionDeleteEnabled: z.boolean().default(DEFAULT_SESSION_DELETE_ENABLED).volatile(),
+  // Legacy key without a default, so "unset" stays distinguishable from an
+  // explicit false while withLegacySessionDeleteFlag() folds it into the new field.
+  archiveManagerEnabled: z.boolean().volatile(),
   mcpManagerEnabled: z.boolean().default(DEFAULT_MCP_MANAGER_ENABLED).volatile(),
   initCommandEnabled: z.boolean().default(DEFAULT_INIT_COMMAND_ENABLED).volatile(),
   preciseCacheHitEnabled: z.boolean().default(DEFAULT_PRECISE_CACHE_HIT_ENABLED).volatile(),
@@ -257,8 +267,8 @@ export interface ResolvedUITweaksConfig {
   bingMarket: BingMarket
   /** Whether the GitBar pills above the input are shown. */
   gitBarEnabled: boolean
-  /** Whether the Archive manager sidebar entry is shown. */
-  archiveManagerEnabled: boolean
+  /** Whether the "删除会话" row is shown in the sidebar session menu. */
+  sessionDeleteEnabled: boolean
   /** Whether the MCP manager Settings page is shown. */
   mcpManagerEnabled: boolean
   /** Whether the /init slash command is registered. */
@@ -291,7 +301,7 @@ export function resolveConfig(config: UITweaksConfig = {}): ResolvedUITweaksConf
   const searchEngine = config.searchEngine ?? DEFAULT_SEARCH_ENGINE
   const bingMarket = config.bingMarket ?? DEFAULT_BING_MARKET
   const gitBarEnabled = config.gitBarEnabled ?? DEFAULT_GITBAR_ENABLED
-  const archiveManagerEnabled = config.archiveManagerEnabled ?? DEFAULT_ARCHIVE_MANAGER_ENABLED
+  const sessionDeleteEnabled = config.sessionDeleteEnabled ?? config.archiveManagerEnabled ?? DEFAULT_SESSION_DELETE_ENABLED
   const mcpManagerEnabled = config.mcpManagerEnabled ?? DEFAULT_MCP_MANAGER_ENABLED
   const initCommandEnabled = config.initCommandEnabled ?? DEFAULT_INIT_COMMAND_ENABLED
   const preciseCacheHitEnabled = config.preciseCacheHitEnabled ?? DEFAULT_PRECISE_CACHE_HIT_ENABLED
@@ -302,6 +312,28 @@ export function resolveConfig(config: UITweaksConfig = {}): ResolvedUITweaksConf
   const notifyTitleFlash = config.notifyTitleFlash ?? DEFAULT_NOTIFY_TITLE_FLASH
   const notifySystemNotification = config.notifySystemNotification ?? DEFAULT_NOTIFY_SYSTEM_NOTIFICATION
   const notifySound = config.notifySound ?? DEFAULT_NOTIFY_SOUND
-  const resolved: ResolvedUITweaksConfig = { themeStyle, particleColor, glowColorCustom, glowStrength, searchEnabled, searchEngine, bingMarket, gitBarEnabled, archiveManagerEnabled, mcpManagerEnabled, initCommandEnabled, preciseCacheHitEnabled, notificationsEnabled, notifyOnlyWhenHidden, notifyOnComplete, notifyOnInteraction, notifyTitleFlash, notifySystemNotification, notifySound }
+  const resolved: ResolvedUITweaksConfig = { themeStyle, particleColor, glowColorCustom, glowStrength, searchEnabled, searchEngine, bingMarket, gitBarEnabled, sessionDeleteEnabled, mcpManagerEnabled, initCommandEnabled, preciseCacheHitEnabled, notificationsEnabled, notifyOnlyWhenHidden, notifyOnComplete, notifyOnInteraction, notifyTitleFlash, notifySystemNotification, notifySound }
   return resolved
+}
+
+/**
+ * Fold the deprecated `archiveManagerEnabled` key into `sessionDeleteEnabled`
+ * for the Settings snapshot sent to the browser.
+ *
+ * `value` is the resolved descriptor value (so `sessionDeleteEnabled` already
+ * carries its `false` default), while `user` is the raw user layer, where a
+ * missing `sessionDeleteEnabled` means "never set". A legacy `true` therefore
+ * keeps the switch on, but an explicit new-field value always wins.
+ * @param value - resolved settings value.
+ * @param user - raw user layer of the settings document.
+ * @returns the value with the effective `sessionDeleteEnabled` flag.
+ */
+export function withLegacySessionDeleteFlag(value: unknown, user: unknown): unknown {
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) return value
+  const record = value as Record<string, unknown>
+  if (record.sessionDeleteEnabled === true) return value
+  if (typeof user === 'object' && user !== null && !Array.isArray(user)
+    && (user as Record<string, unknown>).sessionDeleteEnabled !== undefined) return value
+  if (record.archiveManagerEnabled !== true) return value
+  return { ...record, sessionDeleteEnabled: true }
 }
