@@ -1,9 +1,8 @@
 /**
  * Shared, defensive access to the profile patch file (`cordis.patch.yml`).
  *
- * Three call sites (MCP manager, search-provider sync, and the credentials
- * center) used to each re-implement "read → parse → temp file → rename". The
- * duplicated code shared the same two flaws:
+ * The search-provider sync used to re-implement "read → parse → temp file →
+ * rename" inline. That hand-written path shared the same two flaws:
  *
  * - `yaml.parseDocument()` does NOT throw on malformed YAML — it reports the
  *   problems in `doc.errors` and returns a (partial) document. Treating that

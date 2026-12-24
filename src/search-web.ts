@@ -10,7 +10,8 @@
  * separate same-origin `reveal-key` action returns one key only when the user
  * explicitly asks to show it, and key material is never included in the list
  * snapshot. Writes are parsed with yaml's Document API (comments kept) and
- * persisted atomically, like the MCP manager's patch-file writes.
+ * persisted atomically through the shared patch-file locking/atomic-write
+ * helpers.
  * @module dsh-ui-tweaks/search-web
  */
 
@@ -112,7 +113,7 @@ export class SearchBackend {
   constructor(private readonly ctx: Context) {}
 
   // -----------------------------------------------------------------------
-  // Provider activation (the profile's cordis.patch.yml, MCP-manager style)
+  // Provider activation (the profile's cordis.patch.yml, via patch-file helpers)
   // -----------------------------------------------------------------------
 
   /**
@@ -129,7 +130,7 @@ export class SearchBackend {
       | undefined
   }
 
-  /** Resolve the profile directory from the root Include entry (see mcp.ts). */
+  /** Resolve the profile directory from the root Include entry. */
   private profileDir(): string | undefined {
     const loader = this.loader()
     if (loader === undefined) return undefined
@@ -163,7 +164,7 @@ export class SearchBackend {
    */
   async syncSearchPatch(enabled: boolean): Promise<void> {
     const path = this.patchFilePath()
-    // The MCP manager edits the same file. Serialize read-modify-write and
+    // Other writers may edit the same file. Serialize read-modify-write and
     // refuse a malformed patch instead of "repairing" it into an empty one.
     await withFileLock(path, async () => {
       const doc = await loadPatchDocument(path)

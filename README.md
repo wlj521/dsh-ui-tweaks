@@ -2,15 +2,17 @@
 
 [English](https://github.com/wlj521/dsh-ui-tweaks/blob/main/README.en.md) | **中文**
 
-> **版本**：当前 **v0.30.0**，要求 **DSH v0.3.0-rc.4**（`engines.dsh: ^0.3.0-rc.4`）。0.26.0 起不再兼容 DSH 0.2.x——请配套升级宿主；还留在 0.2.x 的环境请继续用 0.25.x。
+> **版本**：当前 **v0.31.0**，要求 **DSH v0.4.0-alpha.1**（`engines.dsh: ^0.4.0-alpha.1`）。宿主 `@deepseek-ai/dsh-*` peer 依赖统一为 `^0.4.0-alpha.1`；`@deepseek-ai/cordis` 为 `^4.2.2-alpha.3`，`@deepseek-ai/schemastery` 为 `^3.20.2-alpha.3`，React / React DOM peer 为 `^19.3.1`；运行时依赖为 `yaml 2.9.0`（开发依赖同样对齐到上述 DSH / cordis / schemastery 版本）。v0.31.0 起不再兼容 DSH 0.3.x——旧宿主请继续用 v0.30.0（支持 DSH 0.3.0-rc.4），还留在 0.2.x 的环境请继续用 v0.25.x。
 
-[DeepSeek Harness](https://deepseek-harness.github.io/deepseek-harness/)（DSH）插件：在设置面板里实时调整对话界面——**主题皮肤**（默认 / 柔光 · 8 色可选）、**GitBar**（会话头部的分支胶囊 + 右侧边栏里的代码差异标签页）、**缓存命中率两位小数**，以及四个可开关的独立模块：**删除会话**、**MCP 管理**、**网络搜索**、**任务提醒**，外加 **`/init` 斜杠命令**。
+[DeepSeek Harness](https://deepseek-harness.github.io/deepseek-harness/)（DSH）插件：在设置面板里实时调整对话界面——**主题皮肤**（默认 / 柔光 · 8 色可选）、**GitBar**（会话头部的分支胶囊 + 右侧边栏里的代码差异标签页）、**缓存命中率两位小数**，以及三个可开关的独立模块：**删除会话**、**网络搜索**、**任务提醒**，外加 **`/init` 斜杠命令**。
 
 所有改动**即时生效**，无需刷新页面。
 
 > 代码字号不在这里——DSH 自带的「外观」设置已经提供了（`ui-theme` 的 `codeFontSize`，10–16px）。本插件从 v0.22 起不再重复该功能，也不再向 `body` 写入任何代码字体 token，两个设置不会互相打架。
 >
 > 归档 / 取消归档和已归档会话的查看也交给 DSH 自带功能（侧边栏的归档操作、归档筛选与「取消归档」），本插件不再提供归档管理页。
+>
+> MCP 服务器由 DSH 自带的「插件 → 连接器 → 自定义 MCP 服务器」统一管理，本插件不再提供设置面板里的「MCP 管理」页。
 
 ## 功能
 
@@ -31,11 +33,6 @@
   - **代码差异**：文件列表 + 逐文件 diff（默认**只显示有差异的 hunk**，右上可切「完整文件」视图）。文件列表 / diff 内容 / 提交区三段之间的分隔线**可上下拖动调整高度**（双击复位；提交说明框随提交区高度拉伸，可写多行，Shift+Enter 换行）。**提交区保留在视图底部**：逐文件勾选决定本次提交范围（未勾选的排除在外），可打 Tag，提交 / 提交并推送（提交说明必须自行填写）。非 git 仓库时该页显示提示而不隐藏。
   - 在外部应用中打开项目走 DSH 自带的「在本地打开」按钮；所有 git 操作走服务端 `execFile('git', …)`——无 shell、cwd 固定、带超时、支持中止。
 - **删除会话**（默认关闭）：在侧边栏会话行「…」菜单里加一个**删除会话**入口（点两次确认，第一次点后 3 秒内不再点则自动撤销；运行中的会话会在菜单里就地提示原因）。它**彻底删除**该会话——服务端将其 JSONL 日志从磁盘移除、从工作区记账与归档集合中清除、并清理投影缓存，会话永久消失（不可恢复）。只有**正在运行**（有任务在跑）的会话会被拒绝；已打开但空闲的会话也会从内存中移除，删除后实时从列表消失。这个开关只控制这一个入口；归档 / 取消归档用 DSH 自带的侧边栏功能。
-- **MCP 管理**（默认关闭）：设置面板中的「MCP 管理」页面，和「插件 → 连接器 → 自定义 MCP 服务器」是**同一份配置**——两边都读写 profile 里的 `@deepseek-ai/dsh-mcp-manager/server` 服务器行：在任一边添加、编辑、启用停用或删除，另一边看到的就是同一批服务器。页面显示每个服务器的状态（运行中 / 错误 / 加载中 / 未运行 / 已停用）、传输方式、命令与工具数量，并支持完整管理：
-  - **添加 / 编辑**：编辑器支持**表单**（行 ID / 名称 / 类型 stdio 或 HTTP / 超时时间 ms / 命令 / 参数 / 环境变量 / URL / 请求头）或直接**粘贴 YAML** 两种方式，保存前做格式校验（名称与 ID 字符集、超时正整数、URL 协议、命令非空、未知 YAML 字段等）；环境变量与请求头使用可滚动的键值对编辑器，变量再多也不会挤成难读的长文本。新建服务器的行 ID 与连接器一致，自动为 `mcp-server-<名称>`。
-  - **启用 / 停用 / 删除**：通过 DSH 的配置编辑器（`ctx.configEditor`）和插件管理器（`ctx.pluginManager`）操作同一条 server 行，与连接器的保存路径相同——服务器**实时**启动/停止/切换，不影响其它服务器。由其它层（如 bundle）提供的行只能编辑或停用，不能删除。
-  - 旧版插件写入的 `@deepseek-ai/dsh-mcp-client` 行仍会列出（带「旧版」标记），可照常启停、编辑或删除，但它们不会出现在连接器的自定义服务器列表；新建的服务器统一写 `mcp-manager` 的 server 行，与连接器一致。
-  - 新增后请确认服务器能成功连接（状态为「运行中」并注册了工具）；连接失败的实例显示「加载中」并附错误原因。
 - **网络搜索**（默认关闭）：开启后用本插件的多引擎 provider 接管 DSH 内置的 `web_search` 工具，并新增「网络搜索」设置页：
   - **引擎**：Bing / DuckDuckGo（免费，无需 key）、Exa / Tavily / Keenable（无 key 时走匿名免费额度）、Perplexity / DeepSeek（必须配 key）。任一引擎失败（限流、key 失效、网络）都会**自动回退到下一个**，搜索不会因为单个引擎硬失败。Bing 另可指定市场代码（如 `zh-CN` / `en-US`）。
   - **API key**：按平台填写，保存在凭据中心 `~/.dsh/.credentials.yaml`（`EXA_API_KEY` / `TAVILY_API_KEY` / `KEENABLE_API_KEY` / `PERPLEXITY_API_KEY` / `DEEPSEEK_API_KEY`），**不写进设置文档**；解析优先级为凭据中心 → 环境变量。密钥可显示 / 复制 / 清除，页面还有「测试引擎」按钮做实时连通性检查。
@@ -59,7 +56,7 @@
 
 ## 设置与配置
 
-设置入口：**设置 → 界面调整**。左侧导航里另有**MCP 管理**、**网络搜索**两个独立页面——各自随对应开关实时出现 / 消失。
+设置入口：**设置 → 界面调整**。左侧导航里另有**网络搜索**页面——随对应开关实时出现 / 消失。MCP 服务器请到**插件 → 连接器 → 自定义 MCP 服务器**管理。
 
 同一份配置也可以直接手改。DSH 0.1.7 起 `settings.yaml` 已退役，配置写在 profile 的 `cordis.patch.yml`（设置页保存时写入的就是这份文件）：
 
@@ -77,7 +74,6 @@
     bingMarket: zh-CN             # 默认 zh-CN，仅对 Bing 生效
     gitBarEnabled: true           # 默认 false，开启 GitBar
     sessionDeleteEnabled: true    # 默认 false，在侧边栏会话「…」菜单显示「删除会话」入口
-    mcpManagerEnabled: true       # 默认 false，显示「MCP 管理」页
     initCommandEnabled: true      # 默认 false，注册 /init 斜杠命令
     notificationsEnabled: true    # 默认 false，开启任务提醒（通道与事件在设置里逐项开关）
     notifyOnlyWhenHidden: true    # 默认 true，仅页面不可见时提醒
@@ -112,8 +108,8 @@ npx -y @deepseek-ai/dsh plugin --profile desktop add github:wlj521/dsh-ui-tweaks
 `add` 后面的包说明会**原样转发给 pnpm**，因此可以指定版本——npm 包用 `@版本号`，GitHub 源码用 `#tag`：
 
 ```bash
-npx -y @deepseek-ai/dsh plugin --profile desktop add dsh-ui-tweaks@0.30.0                    # 锁定 npm 版本
-npx -y @deepseek-ai/dsh plugin --profile desktop add github:wlj521/dsh-ui-tweaks#v0.30.0     # 锁定 git tag
+npx -y @deepseek-ai/dsh plugin --profile desktop add dsh-ui-tweaks@0.31.0                    # 锁定 npm 版本
+npx -y @deepseek-ai/dsh plugin --profile desktop add github:wlj521/dsh-ui-tweaks#v0.31.0     # 锁定 git tag
 ```
 
 ### 方式三：本地目录（在桌面端点选，无需命令行）
@@ -153,12 +149,11 @@ npx -y @deepseek-ai/dsh plugin --profile desktop add .    # 从本目录作为 b
 ## 工作原理
 
 - **服务端**（`src/index.ts`）：导出 `Config` 设置 schema——0.1.7 起设置表单由宿主从插件导出的 `Config` 自动派生（旧的 `settings.register()` 已移除），插件再以 `configure({ auto: false })` 抑制自动生成页、由客户端各分区接管展示；并挂载同源路由 `/_dsh/ui-tweaks/settings`——自 rc.6 起，Web 设置 RPC 只暴露固定白名单命名空间，因此自定义路由是插件拥有配置页的方式。
-- **浏览器端**（`src/client/index.tsx`）：读写该路由、渲染设置页，并通过运行时 `<style>` 元素实时应用样式，覆盖稳定的 DSH 锚点（`body` 上的主题变量、`[data-slot="conversation.chat.node"]` 内的表格 / 行内代码 / 代码块）。三个页面注册进 `settings.section` 插槽（order 40 / 60 / 70）；需要开关控制的两页（MCP / 搜索）通过 `installConditionalSection` 只在对应开关打开时注册，所以导航行会随开关实时出现 / 消失。
+- **浏览器端**（`src/client/index.tsx`）：读写该路由、渲染设置页，并通过运行时 `<style>` 元素实时应用样式，覆盖稳定的 DSH 锚点（`body` 上的主题变量、`[data-slot="conversation.chat.node"]` 内的表格 / 行内代码 / 代码块）。两个页面注册进 `settings.section` 插槽（界面调整 order 40、网络搜索 order 70）；其中需要开关控制的「网络搜索」通过 `installConditionalSection` 只在开关打开时注册，所以导航行会随开关实时出现 / 消失。
 - **Git 后端**（`src/git.ts` + `src/git-web.ts`）：通过 `ctx.get('sessions')`（可选服务）解析会话 header 的 `cwd` 作为「当前项目」，用 `child_process.execFile('git', …)`（无 shell、cwd 固定、超时 + 中止传播）执行只读/写操作；同源路由 `/_dsh/ui-tweaks/git/*` 提供 status / branches / tags / diff（hunk 或完整文件，含绝对行号）/ graph（结构化提交行，含父哈希，供前端排布分支 lane）/ commit / push / pull（仅快进）/ checkout / create / branch-rename / branch-delete / remote-delete / tag-create / tag-delete / tag-push。
 - **GitBar**（`src/client/gitbar.tsx`）：分支胶囊挂在 `conversation.session.header.actions`（会话标题旁），代码差异则注册为右侧边栏原生标签页（`ctx.sidebarRightTabs` 注册类型与指南入口，`sidebar.right.pane.tab` 按类型 id 注册内容，代码差异另注册标题席位在页签上补未提交改动的小黄点，随 `gitBarEnabled` 开关按需挂载）。视图是全高 flex 列：文件列表 / diff / 提交区三段高度分配采用「只给被拖的那一段显式高度、diff 段 `flex:1` 吃掉余量」的方式，配合 45% 上限，拖动永远不会撑破视图。`conversation.input.dock` 里另有一个零渲染的预热座位，会话切换时就把 git status 预取好，胶囊一出现即读到热缓存。提交图谱的 lane 布局与 SVG 渲染拆在 `src/client/graphlayout.ts`（纯函数模块：父哈希 → 每行 lane / 边段，经典 first-parent 路由——第一父提交沿用原 lane 让线性历史始终一条线，合并与 fork 画贝塞尔弧线；`parents` 字段可选，兼容尚未重载的旧服务端）。
 - **删除会话**（服务端 `src/session-delete.ts` + 浏览器端 `src/client/session-menu.tsx`、`src/client/session-delete.ts`）：侧边栏会话行「…」菜单里的**删除会话**注册进宿主的 `sidebar.workspaces.session.menu.item` 列表槽位（order 500，正好排在 pin / rename / fork / archive 之后），走同源路由 `/_dsh/ui-tweaks/session-delete`（宿主没有会话删除 API）。**彻底删除**依次：拒绝正在运行的会话（agent `status === 'running'` 才拒绝，空闲会话先 `cancel` + `whenIdle`）→ 先从内存 SessionStore 摘除该会话（触发 `host/session-removed` 实时消失；DSH 0.3.0 起所有写入都经 `SessionData`，若先删文件再 detach，detach 时的 flush 可能把刚删掉的日志写回来）→ 用持久化后端自身的 `findLog` 定位并 `rm` 会话日志目录 → 调用公开的 `WorkspaceEntity.detachSession` 摘除工作区记账 → 从归档集合移除并同步注册表内存缓存与 header 索引 → 清理 `session_projcache`。点击两次删除、第一次点击后 3 秒未再点击自动撤销，运行中的会话被服务端拒绝时菜单保持打开并就地显示原因。它只受 `sessionDeleteEnabled` 开关控制；归档 / 取消归档 / 已归档列表是 DSH 自带功能，插件不再注册归档设置页或归档导航图标。
-- **设置导航图标**（`src/client/nav-icons.tsx`）：DSH 0.3.0 给设置导航开了正式的图标位——`settings.section.icon` 列表槽位按 **section id** 寻址，宿主自己渲染导航按钮与图标，只有没注册的 id 才回退默认齿轮。本插件为三个页面（`ui-tweaks` / `mcp` / `search`）各注册一个 16px 描边图标（界面调整 = 滑杆、MCP 管理 = 插头、网络搜索 = 地球；滑杆 / 地球的路径直接取自 `ui-primitives` 自己的 artwork，插头按同一套 16px / 1.3px 描边规格画），颜色取导航行的 `currentColor`，选中态由宿主决定。三个图标无条件注册：没有对应 section 行的 id 宿主根本不渲染，所以关掉某个功能时它的图标自然消失，不必跟随条件注册的节奏。0.2.x 时代那套「按标签文字认领导航行 + `data-dut-nav-icon` 打标 + 注入 mask CSS 遮住宿主齿轮」的 DOM 补丁已整体删除（`nav-icons.ts` → `nav-icons.tsx`，不再有 MutationObserver 与样式注入）。
-- **MCP 管理**（服务端 `src/mcp.ts` + 浏览器端 `src/client/mcp.tsx`）：同源路由 `/_dsh/ui-tweaks/mcp`。**列表**读取 `ctx.configEditor.configuration()` 里 `@deepseek-ai/dsh-mcp-manager/server` 的 server 行（与连接器的「自定义 MCP 服务器」同一批行），状态取自 `ctx.mcpManager.list()`，并按 `mcp__<serverName>__` 前缀从工具注册表统计工具。**添加 / 编辑 / 删除 / 启用停用**分别走 `configEditor.insert` / `editRow` / `remove` 与 `pluginManager.setPluginEnabled(entry.id, enabled)`，与连接器的写入路径和校验一致（新的行 id 为 `mcp-server-<serverName>`，由 `configEditor` 校验并热重载）；环境变量值返回给同源浏览器（本机配置编辑需要），YAML 模式在服务端用 `yaml.parse` + 白名单校验。旧版 `@deepseek-ai/dsh-mcp-client` 行仍从 `ctx.loader.entries()` 列出并保留原 patch-file 编辑路径，标为「旧版」。
+- **设置导航图标**（`src/client/nav-icons.tsx`）：DSH 0.3.0 给设置导航开了正式的图标位——`settings.section.icon` 列表槽位按 **section id** 寻址，宿主自己渲染导航按钮与图标，只有没注册的 id 才回退默认齿轮。本插件为两个页面（`ui-tweaks` / `search`）各注册一个 16px 描边图标（界面调整 = 滑杆、网络搜索 = 地球；路径直接取自 `ui-primitives` 自己的 artwork），颜色取导航行的 `currentColor`，选中态由宿主决定。两个图标无条件注册：没有对应 section 行的 id 宿主根本不渲染，所以关掉某个功能时它的图标自然消失，不必跟随条件注册的节奏。0.2.x 时代那套「按标签文字认领导航行 + `data-dut-nav-icon` 打标 + 注入 mask CSS 遮住宿主齿轮」的 DOM 补丁已整体删除（`nav-icons.ts` → `nav-icons.tsx`，不再有 MutationObserver 与样式注入）。
 - **网络搜索**（服务端 `src/search.ts` + `src/search-web.ts` + 浏览器端 `src/client/search.tsx`）：`createSearchProvider` 注册进 `ctx.web` 的搜索接缝，引擎从 `ui-tweaks.searchEngine` 实时读取，失败按 `ENGINE_ORDER` 逐个回退；API key 只经凭据中心解析（`~/.dsh/.credentials.yaml` → 环境变量），从不进设置文档。同源路由 `/_dsh/ui-tweaks/search` 负责密钥读写、引擎连通性测试，以及把开关同步到 profile 补丁里 `web` 条目的 `searchProvider`（写入前先比对目标状态，避免启动自检触发重载循环）。
 - **任务提醒**（`src/client/notifier.ts`）：纯逻辑模块（无 React），在 `ctx.effect` 中直订 `ctx.sessions.list` 快照流，对全部非空、非子代理会话做前后对比：`running` true→false 且无挂起交互 → 完成事件；`pendingInteraction`（'approval' / 'plan-review' / 'question'，即侧边栏黄点分类）出现 → 交互事件；后台会话的宿主 `completed` 绿点升沿同样计为完成。结束原因来自服务端 [`dshTurnOutcome` 投影](src/turn-outcome.ts)（last-wins fold 会话日志的 `turn/end.reason`）并随列表行 `projectionValues` 下发——completed/max-tokens 按「任务完成」、aborted/interrupted 按「任务已中断」、error 按「请求失败」（附截断错误消息）播报；投影缺失或未随本次跳变更新时退回普通完成播报。三通道各自静默降级——标题闪烁用 `setInterval` 交替写 `document.title`，`focus`/`visibilitychange` 时恢复；系统通知带 `tag` 去重、`onclick` 里 `window.focus()` + `openSession(id)` 直达会话、`silent` 跟随提示音开关避免双重响铃；提示音由 WebAudio 振荡器现场合成双音包络。防打扰：首帧只武装基线、只在跳变沿触发、同会话同类 2s 冷却、同完成 30s 内不重复；「仅页面不可见时」等开关经 `readState` 每拍重读实时生效，改动无需重装监视器。
 - **缓存命中率两位小数**（`src/client/cachehit.tsx`）：挂在 `conversation.composer.dock`（输入框卡片下方承载原生统计条的横条）的**空渲染座位**——组件本身不画任何东西，只通过框架第五标准 hook `useProjection('tokenUsage')` 读取会话的 token 用量投影（未缓存输入 / 缓存读取 / 缓存写入 / 输出四个不相交桶），按 `缓存读取 ÷ (未缓存输入 + 缓存读取 + 缓存写入)` 算出精确占比后 `.toFixed(2)`，再把统计条里匹配「缓存命中 N%」/ "Cache hit N%" 的文本原地改写为两位小数——新版 DSH 的用量 pill 把该数字渲染为分隔符后的裸文本节点（附带按钮 `aria-label` 与点开的用量对话框里的同值行，一并改写；按回合的用量对话框用自己的分母，不碰）——布局、截断省略与 tooltip 行为全部保留 DSH 原样。一个 MutationObserver 监听文档子树，React 重绘统计行或打开对话框时自动重打（写入幂等，改写一次后即收敛）；开关关闭或会话切换时恢复原始文本并断开监听。

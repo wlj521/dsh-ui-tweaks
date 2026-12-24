@@ -26,7 +26,6 @@ import { UITweaksWebBackend, installUITweaksWeb } from './web.ts'
 import { GitBackend } from './git.ts'
 import { installGitWeb } from './git-web.ts'
 import { SessionDeleteBackend, installSessionDeleteWeb } from './session-delete.ts'
-import { McpBackend, installMcpWeb } from './mcp.ts'
 import { SearchBackend, installSearchWeb } from './search-web.ts'
 import { createSearchProvider, type SearchProviderConfig, type WebSearchSeam } from './search.ts'
 
@@ -68,11 +67,6 @@ export function apply(ctx: Context): void {
   // plugin's former archive management page.
   installSessionDeleteWeb(ctx, new SessionDeleteBackend(ctx))
 
-  // The MCP manager lists the configured MCP servers (loader entries + tool
-  // registry) and restarts them through these same-origin routes (loader is
-  // an optional service, resolved at request time).
-  installMcpWeb(ctx, new McpBackend(ctx))
-
   // Search key manager: the "搜索" settings page reads and writes engine API
   // keys in ~/.dsh/.credentials.yaml through this same-origin route (keys
   // never live in the settings document).
@@ -86,8 +80,8 @@ export function apply(ctx: Context): void {
   // first, then the process environment.
   //
   // `web` is acquired through ctx.inject rather than the plugin-level `inject`
-  // list: only this takeover needs it, and its absence must not keep GitBar,
-  // session deletion or the MCP manager from loading (the plugin-level list
+  // list: only this takeover needs it, and its absence must not keep GitBar
+  // or session deletion from loading (the plugin-level list
   // would leave the whole plugin inactive).
   const searchEnabledNow = (): boolean => {
     const row = ctx.settings.describe().find(candidate => candidate.ns === UI_TWEAKS_SETTINGS_NAMESPACE)

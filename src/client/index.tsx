@@ -50,7 +50,6 @@ import type { PropsRuntime } from '@deepseek-ai/dsh-client-ui-slots'
 import { BranchChipEntry, DiffPanel, DiffTabTitle, GitWarmup, HeroBranchChipEntry, installGitBarStyles } from './gitbar.tsx'
 import { DiffIcon } from './icons.tsx'
 import { SessionDeleteMenuItem, installSessionMenuStyles, SESSION_DELETE_MENU_ID, SESSION_DELETE_MENU_ORDER } from './session-menu.tsx'
-import { McpSection, installMcpStyles } from './mcp.tsx'
 import { installSearchStyles, SEARCH_ROUTE, SearchSection } from './search.tsx'
 import { installSelectMenuStyles } from './select-menu.tsx'
 import { PreciseCacheHitEntry } from './cachehit.tsx'
@@ -166,8 +165,6 @@ interface TweaksValue {
   gitBarEnabled?: boolean
   /** Whether the "删除会话" row is shown in the sidebar session menu. */
   sessionDeleteEnabled?: boolean
-  /** Whether the MCP manager (Settings page listing MCP servers) is shown. */
-  mcpManagerEnabled?: boolean
   /** Whether the web-search takeover + 搜索 settings page are enabled. */
   searchEnabled?: boolean
   /** Whether the /init slash command (AGENTS.md bootstrap prompt) is registered. */
@@ -200,7 +197,6 @@ interface ResolvedTweaks {
   bingMarket: string
   gitBarEnabled: boolean
   sessionDeleteEnabled: boolean
-  mcpManagerEnabled: boolean
   searchEnabled: boolean
   initCommandEnabled: boolean
   preciseCacheHitEnabled: boolean
@@ -222,7 +218,7 @@ interface UITweaksSnapshot {
 const en = {
   nav: 'UI Tweaks',
   settingsTitle: 'UI Tweaks',
-  settingsIntro: 'Tune the conversation UI — theme and layout, plus optional features: git bar, session deletion, the MCP manager and the /init command. Changes apply live. Code font size lives in DSH\u2019s own Appearance settings.',
+  settingsIntro: 'Tune the conversation UI — theme and layout, plus optional features: git bar, session deletion, web search, task alerts and the /init command. Changes apply live. Code font size lives in DSH\u2019s own Appearance settings.',
   sectionLayout: 'Layout',
   sectionFeatures: 'Features',
   theme: 'Theme',
@@ -297,71 +293,6 @@ const en = {
   sessionDeleteHint: 'Adds a “Delete session” row to each sidebar session’s “…” menu: it permanently deletes that session’s log and records (irreversible); a running session is refused.',
   sessionDeleteOn: 'On',
   sessionDeleteOff: 'Off',
-  mcpManager: 'MCP manager',
-  mcpManagerHint: 'An MCP settings page listing server status and quick actions. Shares its server list with Plugins → Connectors → Custom MCP servers.',
-  mcpManagerOn: 'On',
-  mcpManagerOff: 'Off',
-  mcpNav: 'MCP manager',
-  mcpTitle: 'MCP servers',
-  mcpEmpty: 'No MCP servers configured yet. Add one to get started.',
-  mcpStatusActive: 'Running',
-  mcpStatusFailed: 'Failed',
-  mcpStatusLoading: 'Loading',
-  mcpStatusStopped: 'Stopped',
-  mcpStatusStopping: 'Stopping',
-  mcpStatusDisabled: 'Disabled',
-  mcpTools: 'tools',
-  mcpAdd: 'Add server',
-  mcpAddTitle: 'Add MCP server',
-  mcpEditTitle: 'Edit MCP server',
-  mcpEdit: 'Edit',
-  mcpDelete: 'Delete',
-  mcpEnabledAction: 'Enable',
-  mcpDisabledAction: 'Disable',
-  mcpSaved: 'Saved.',
-  mcpRemoved: 'Removed.',
-  mcpFormTab: 'Form',
-  mcpYamlTab: 'YAML',
-  mcpYamlHint: 'Fill in the MCP config directly (serverName / transport / command / args / env / toolCallTimeoutMs / url / headers …). It is validated before saving.',
-  mcpYamlPlaceholder: 'serverName: my-server\ntransport: stdio\ncommand: npx\nargs:\n  - "-y"\n  - "@some/mcp-server"\nenv:\n  KEY: value\ntoolCallTimeoutMs: 60000',
-  mcpFieldId: 'Row ID',
-  mcpFieldIdHint: 'Loader row id. New servers are named mcp-server-<name>, like the Connectors tab.',
-  mcpFieldName: 'Name',
-  mcpFieldNameHint: 'Tool namespace `mcp__<name>__*`; letters, digits, - and _ (1–32).',
-  mcpFieldType: 'Type',
-  mcpFieldTimeout: 'Timeout (ms)',
-  mcpFieldCommand: 'Command',
-  mcpFieldCommandPlaceholder: 'e.g. npx',
-  mcpFieldArgs: 'Arguments (one per line)',
-  mcpFieldEnv: 'Environment variables (optional)',
-  mcpFieldUrl: 'URL',
-  mcpFieldHeaders: 'Headers (optional)',
-  mcpFieldEnabled: 'Enabled',
-  mcpSave: 'Save',
-  mcpCancel: 'Cancel',
-  mcpInvalidId: 'Instance ID may only contain letters, digits, - and _.',
-  mcpInvalidName: 'Name may only contain letters, digits, - and _ (1–32 chars).',
-  mcpInvalidTimeout: 'Timeout must be a positive integer (ms).',
-  mcpInvalidUrl: 'URL must start with http:// or https://.',
-  mcpInvalidCommand: 'Command is required.',
-  mcpBasicSection: 'Basics',
-  mcpConnectionSection: 'Connection',
-  mcpEnvHint: 'Passed to the server process. Scroll the list when there are many.',
-  mcpHeadersHint: 'Sent with every HTTP request.',
-  mcpAddEnv: 'Add variable',
-  mcpAddHeader: 'Add header',
-  mcpEnvEmpty: 'No environment variables yet',
-  mcpHeadersEmpty: 'No headers yet',
-  mcpKeyPlaceholder: 'KEY',
-  mcpValuePlaceholder: 'value',
-  mcpHeaderKeyPlaceholder: 'Header',
-  mcpRemoveRow: 'Remove',
-  mcpDuplicateKey: 'Duplicate key',
-  mcpEmptyKey: 'Variable name cannot be empty',
-  mcpEditorHint: 'Changes are written to the profile patch and applied live.',
-  mcpUnavailable: 'MCP manager unavailable.',
-  mcpDisabledHint: 'MCP management is off. Turn it on in 界面调整 (UI Tweaks) to view and restart MCP servers here.',
-  mcpEnable: 'Enable MCP manager',
   initCommand: '/init command',
   initCommandHint: 'The /init slash command: pick a prompt language and the agent analyzes the project and writes AGENTS.md.',
   initCommandOn: 'On',
@@ -399,9 +330,6 @@ const en = {
   bodyApproval: '⏸ {title} is waiting for your approval.',
   bodyPlan: '📋 {title} has a plan awaiting your review.',
   bodyQuestion: '❓ {title} asked you a question.',
-  mcpServerDetail: 'Shares the same server list as Plugins → Connectors → Custom MCP servers; changes apply live.',
-  mcpLegacyBadge: 'Legacy',
-  mcpLegacyHint: 'A dsh-mcp-client row written by an older version of this plugin; the Connectors tab does not list it.',
   menuDeleteSession: 'Delete session',
   menuDeleteConfirm: 'Delete session?',
   menuDeleting: 'Deleting…',
@@ -478,7 +406,7 @@ type LocaleKey = keyof typeof en
 const zh: Record<LocaleKey, string> = {
   nav: '界面调整',
   settingsTitle: '界面调整',
-  settingsIntro: '调整对话界面——主题与布局，以及 Git 状态栏、删除会话、MCP 管理、/init 命令等功能开关，修改即时生效。代码字号请到 DSH 自带的「外观」设置里调整。',
+  settingsIntro: '调整对话界面——主题与布局，以及 Git 状态栏、删除会话、网络搜索、任务提醒、/init 命令等功能开关，修改即时生效。代码字号请到 DSH 自带的「外观」设置里调整。',
   sectionLayout: '布局',
   sectionFeatures: '功能',
   theme: '主题',
@@ -553,71 +481,6 @@ const zh: Record<LocaleKey, string> = {
   sessionDeleteHint: '在侧边栏会话行的「…」菜单里显示「删除会话」入口：彻底删除会话日志与记录，不可恢复；运行中的会话会被拒绝。',
   sessionDeleteOn: '开启',
   sessionDeleteOff: '关闭',
-  mcpManager: 'MCP 管理',
-  mcpManagerHint: '在设置中显示「MCP 管理」页面：查看服务器状态并进行启停、编辑等操作。服务器列表与「插件 → 连接器 → 自定义 MCP 服务器」共用。',
-  mcpManagerOn: '开启',
-  mcpManagerOff: '关闭',
-  mcpNav: 'MCP 管理',
-  mcpTitle: 'MCP 服务器',
-  mcpEmpty: '还没有配置 MCP 服务器，点击右上角添加。',
-  mcpStatusActive: '运行中',
-  mcpStatusFailed: '错误',
-  mcpStatusLoading: '加载中',
-  mcpStatusStopped: '未运行',
-  mcpStatusStopping: '停止中',
-  mcpStatusDisabled: '已停用',
-  mcpTools: '个工具',
-  mcpAdd: '添加服务器',
-  mcpAddTitle: '添加 MCP 服务器',
-  mcpEditTitle: '编辑 MCP 服务器',
-  mcpEdit: '编辑',
-  mcpDelete: '删除',
-  mcpEnabledAction: '启用',
-  mcpDisabledAction: '停用',
-  mcpSaved: '已保存。',
-  mcpRemoved: '已删除。',
-  mcpFormTab: '表单',
-  mcpYamlTab: 'YAML',
-  mcpYamlHint: '直接填写 MCP 配置（serverName / transport / command / args / env / toolCallTimeoutMs / url / headers …），保存前会校验格式。',
-  mcpYamlPlaceholder: 'serverName: my-server\ntransport: stdio\ncommand: npx\nargs:\n  - "-y"\n  - "@some/mcp-server"\nenv:\n  KEY: value\ntoolCallTimeoutMs: 60000',
-  mcpFieldId: '行 ID',
-  mcpFieldIdHint: '加载器行 ID。新建时按连接器规则自动使用 mcp-server-<名称>。',
-  mcpFieldName: '名称',
-  mcpFieldNameHint: '工具命名空间 `mcp__<名称>__*`；字母、数字、- 和 _（1–32 字符）。',
-  mcpFieldType: '类型',
-  mcpFieldTimeout: '超时时间 (ms)',
-  mcpFieldCommand: '命令',
-  mcpFieldCommandPlaceholder: '如 npx',
-  mcpFieldArgs: '参数（每行一个）',
-  mcpFieldEnv: '环境变量（可选）',
-  mcpFieldUrl: 'URL',
-  mcpFieldHeaders: '请求头（可选）',
-  mcpFieldEnabled: '启用',
-  mcpSave: '保存',
-  mcpCancel: '取消',
-  mcpInvalidId: '实例 ID 只能包含字母、数字、- 和 _。',
-  mcpInvalidName: '名称只能包含字母、数字、- 和 _（1–32 字符）。',
-  mcpInvalidTimeout: '超时时间必须是正整数（毫秒）。',
-  mcpInvalidUrl: 'URL 必须以 http:// 或 https:// 开头。',
-  mcpInvalidCommand: '命令不能为空。',
-  mcpBasicSection: '基本信息',
-  mcpConnectionSection: '连接配置',
-  mcpEnvHint: '传递给 MCP 进程；变量较多时可在列表内滚动查看。',
-  mcpHeadersHint: '随每个 HTTP 请求发送。',
-  mcpAddEnv: '添加变量',
-  mcpAddHeader: '添加请求头',
-  mcpEnvEmpty: '还没有环境变量',
-  mcpHeadersEmpty: '还没有请求头',
-  mcpKeyPlaceholder: '变量名',
-  mcpValuePlaceholder: '值',
-  mcpHeaderKeyPlaceholder: '请求头名',
-  mcpRemoveRow: '移除',
-  mcpDuplicateKey: '变量名重复',
-  mcpEmptyKey: '变量名不能为空',
-  mcpEditorHint: '修改会写入 profile 配置并实时生效。',
-  mcpUnavailable: 'MCP 管理暂不可用。',
-  mcpDisabledHint: 'MCP 管理尚未开启。在「界面调整」中开启“MCP 管理”后，可在此查看并重启 MCP 服务器。',
-  mcpEnable: '开启 MCP 管理',
   initCommand: '/init 命令',
   initCommandHint: '注册 /init 斜杠命令：选择提示词语言后，让代理分析项目并生成 AGENTS.md。',
   initCommandOn: '开启',
@@ -655,9 +518,6 @@ const zh: Record<LocaleKey, string> = {
   bodyApproval: '⏸ 「{title}」正在等待你的审批。',
   bodyPlan: '📋 「{title}」有计划待确认。',
   bodyQuestion: '❓ 「{title}」向你提问了。',
-  mcpServerDetail: '与「插件 → 连接器 → 自定义 MCP 服务器」共用同一份服务器列表，修改会实时生效。',
-  mcpLegacyBadge: '旧版',
-  mcpLegacyHint: '旧版本插件写入的 dsh-mcp-client 行，连接器不会列出它。',
   menuDeleteSession: '删除会话',
   menuDeleteConfirm: '确认删除？',
   menuDeleting: '删除中…',
@@ -750,7 +610,6 @@ function resolveValue(value: TweaksValue | undefined): ResolvedTweaks {
     bingMarket: value?.bingMarket ?? 'zh-CN',
     gitBarEnabled: value?.gitBarEnabled ?? false,
     sessionDeleteEnabled: value?.sessionDeleteEnabled ?? false,
-    mcpManagerEnabled: value?.mcpManagerEnabled ?? false,
     searchEnabled: value?.searchEnabled ?? false,
     initCommandEnabled: value?.initCommandEnabled ?? false,
     preciseCacheHitEnabled: value?.preciseCacheHitEnabled ?? false,
@@ -866,7 +725,7 @@ body:not(#dsh-ui-tweaks-theme-scope)[data-ds-dark-theme]{
 
 /* ---- host token mapping (settings dialog stays stock) ---- */
 body:not(#dsh-ui-tweaks-theme-scope) > :not(:has([data-shortcut-modal="settings"])),
-body:not(#dsh-ui-tweaks-theme-scope) :is(.dut-settings,.dut-arc,.dut-mcp,.dut-search){
+body:not(#dsh-ui-tweaks-theme-scope) :is(.dut-settings,.dut-arc,.dut-search){
   --dsw-static-deepseek-200:var(--dut-accent-pale);
   --dsw-static-deepseek-450:var(--dut-accent);
   --dsw-static-deepseek-500:var(--dut-accent);
@@ -1430,7 +1289,7 @@ export class SettingsClient {
 }
 
 /** Required client services: slots (settings.section), locale, sessions (git bar, session deletion, notifier), the slash-command registry, the scope-addressed conversation face, the unified session-status source, and workspace navigation. The right-sidebar tab registry (diff tab) is resolved lazily — older hosts without it still load everything else. */
-export const inject = ['slots', 'locale', 'sessions', 'commandUi', 'conversation', 'uiSession', 'uiSession.sessionStatus', 'uiWorkspace']
+export const inject = ['slots', 'locale', 'sessions', 'commandUi', 'conversation', 'uiSession', 'uiSession:sessionStatus', 'uiWorkspace']
 
 /**
  * Hover/focus hint: a small ⓘ next to the field label; the hint text renders
@@ -1661,10 +1520,6 @@ function SettingsSection({ controller, t }: SettingsSectionProps) {
 
   const setSessionDelete = (value: boolean): void => {
     void controller.set('sessionDeleteEnabled', value).then(() => { setStatus('applied') }).catch(() => { setStatus('unavailable') })
-  }
-
-  const setMcpManager = (value: boolean): void => {
-    void controller.set('mcpManagerEnabled', value).then(() => { setStatus('applied') }).catch(() => { setStatus('unavailable') })
   }
 
   const setSearchEnabled = (value: boolean): void => {
@@ -1947,17 +1802,6 @@ function SettingsSection({ controller, t }: SettingsSectionProps) {
         </div>
         <div className="dut-field">
           <div className="dut-field-top">
-            <span className="dut-label">{t('mcpManager')}<Hint text={t('mcpManagerHint')} /></span>
-            <div className="dut-controls">
-              <div className="dut-seg">
-                <button type="button" className={resolved.mcpManagerEnabled ? 'dut-seg-active' : ''} disabled={!writable} onClick={() => { setMcpManager(true) }}>{t('mcpManagerOn')}</button>
-                <button type="button" className={!resolved.mcpManagerEnabled ? 'dut-seg-active' : ''} disabled={!writable} onClick={() => { setMcpManager(false) }}>{t('mcpManagerOff')}</button>
-              </div>
-            </div>
-          </div>
-        </div>
-        <div className="dut-field">
-          <div className="dut-field-top">
             <span className="dut-label">{t('initCommand')}<Hint text={t('initCommandHint')} /></span>
             <div className="dut-controls">
               <div className="dut-seg">
@@ -2156,7 +2000,6 @@ function installConditionalSection(
 export function apply(ctx: ClientContext): void {
   ctx.effect(installBaseStyles, 'dsh-ui-tweaks: base styles')
   ctx.effect(installGitBarStyles, 'dsh-ui-tweaks: gitbar styles')
-  ctx.effect(installMcpStyles, 'dsh-ui-tweaks: mcp styles')
   ctx.effect(installSearchStyles, 'dsh-ui-tweaks: search styles')
   ctx.effect(installSelectMenuStyles, 'dsh-ui-tweaks: select menu styles')
   // The settings "test" buttons and the chime own module-level browser
@@ -2170,9 +2013,9 @@ export function apply(ctx: ClientContext): void {
   // DSH 0.3.0 gives nav glyphs a real seat (`settings.section.icon`, a list
   // slot addressed by the section's own id), so each of this plugin's sections
   // supplies its own artwork instead of the shell's generic gear. Icons are
-  // registered for all three ids unconditionally: an id with no live section row
-  // simply never renders, which keeps this independent of the conditional
-  // section choreography below.
+  // registered for every id in NAV_ICON_KEYS unconditionally: an id with no
+  // live section row simply never renders, which keeps this independent of the
+  // conditional section choreography below.
   ctx.slots.inject('settings.section.icon', () => {
     const disposers = NAV_ICON_KEYS.map(glyph => ctx.slots.register({
       name: 'settings.section.icon',
@@ -2362,19 +2205,6 @@ export function apply(ctx: ClientContext): void {
       disposeStyles = undefined
     }
   }, 'dsh-ui-tweaks: session delete row')
-
-  // MCP manager: a Settings section ("MCP 管理") that lists the configured MCP
-  // servers with their status and tools, and restarts them. Registered only
-  // while the mcpManagerEnabled toggle in the UI Tweaks section is on, so the
-  // nav row appears / disappears live with the switch.
-  installConditionalSection(ctx, controller, (value) => value?.mcpManagerEnabled === true, () => ctx.slots.register({
-    name: 'settings.section',
-    id: 'mcp',
-    order: 60,
-    label: () => t('mcpNav'),
-    locale: NS,
-    inject: () => ({ controller, t }),
-  }, McpSection))
 
   // Web search manager: a Settings section ("搜索") with the engine picker and
   // per-engine API keys (credentials center). Mounted only while the

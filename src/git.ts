@@ -462,15 +462,29 @@ export class GitBackend {
   resolveWorkspaceCwd(name: string | undefined): string | undefined {
     if (name === undefined || name === '') return undefined
     // The Host service is `workspaceRegistry` (the browser-side one is named
-    // `workspaces`, which a Host plugin can never resolve); its entities expose
-    // `path` / `title` getters. Same seam `SessionDeleteBackend` reads.
+    // `workspaces`, which a Host plugin can never resolve). Since workspace
+    // storage domain v3 a workspace no longer carries its directory: the
+    // directory is the main resource of the environment its
+    // `defaultEnvironmentId` names. Same seam `SessionDeleteBackend` reads.
     const registry = this.ctx.get('workspaceRegistry') as {
-      list?: () => Array<{ path: string; title?: string }>
+      list?: () => Array<{ title?: string; defaultEnvironmentId?: string }>
+      environments?: { mainDirectory?: (environmentId: string) => string }
     } | undefined
     const list = registry?.list?.() ?? []
-    const byTitle = list.find(w => w.title === name)
-    const byBase = list.find(w => w.path.endsWith(`${sep}${name}`))
-    const cwd = byTitle?.path ?? byBase?.path
+    const directoryOf = (workspace: { defaultEnvironmentId?: string }): string | undefined => {
+      if (typeof workspace.defaultEnvironmentId !== 'string' || workspace.defaultEnvironmentId === '') return undefined
+      try {
+        const directory = registry?.environments?.mainDirectory?.(workspace.defaultEnvironmentId)
+        return typeof directory === 'string' && directory !== '' ? directory : undefined
+      } catch {
+        // An unreadable environment must not take the whole GitBar request down.
+        return undefined
+      }
+    }
+    const candidates = list.map(workspace => ({ title: workspace.title, directory: directoryOf(workspace) }))
+    const byTitle = candidates.find(workspace => workspace.title === name)
+    const byBase = candidates.find(workspace => workspace.directory?.endsWith(`${sep}${name}`) === true)
+    const cwd = byTitle?.directory ?? byBase?.directory
     if (typeof cwd === 'string' && cwd !== '' && existsSync(cwd)) return cwd
     return undefined
   }

@@ -82,12 +82,6 @@ export interface UITweaksConfig {
    */
   archiveManagerEnabled?: boolean
   /**
-   * Whether the MCP manager is shown: the "MCP 管理" Settings page that lists
-   * the configured MCP servers (status, tool count) and can restart them. Off
-   * by default; users turn it on in Settings.
-   */
-  mcpManagerEnabled?: boolean
-  /**
    * Whether the `/init` slash command is registered: picking a prompt language
    * submits an AGENTS.md bootstrap prompt into the session. Off by default;
    * users turn it on in Settings.
@@ -196,9 +190,6 @@ export const DEFAULT_GITBAR_ENABLED = false
 /** The session-delete menu row defaults to off; users turn it on in Settings. */
 export const DEFAULT_SESSION_DELETE_ENABLED = false
 
-/** MCP manager defaults to off; users turn it on in Settings. */
-export const DEFAULT_MCP_MANAGER_ENABLED = false
-
 /** The /init slash command defaults to off; users turn it on in Settings. */
 export const DEFAULT_INIT_COMMAND_ENABLED = false
 
@@ -237,7 +228,6 @@ export const Config = z.object({
   // Legacy key without a default, so "unset" stays distinguishable from an
   // explicit false while withLegacySessionDeleteFlag() folds it into the new field.
   archiveManagerEnabled: z.boolean().volatile(),
-  mcpManagerEnabled: z.boolean().default(DEFAULT_MCP_MANAGER_ENABLED).volatile(),
   initCommandEnabled: z.boolean().default(DEFAULT_INIT_COMMAND_ENABLED).volatile(),
   preciseCacheHitEnabled: z.boolean().default(DEFAULT_PRECISE_CACHE_HIT_ENABLED).volatile(),
   notificationsEnabled: z.boolean().default(DEFAULT_NOTIFICATIONS_ENABLED).volatile(),
@@ -269,8 +259,6 @@ export interface ResolvedUITweaksConfig {
   gitBarEnabled: boolean
   /** Whether the "删除会话" row is shown in the sidebar session menu. */
   sessionDeleteEnabled: boolean
-  /** Whether the MCP manager Settings page is shown. */
-  mcpManagerEnabled: boolean
   /** Whether the /init slash command is registered. */
   initCommandEnabled: boolean
   /** Whether the stats line's cache-hit figure keeps two decimals. */
@@ -302,7 +290,6 @@ export function resolveConfig(config: UITweaksConfig = {}): ResolvedUITweaksConf
   const bingMarket = config.bingMarket ?? DEFAULT_BING_MARKET
   const gitBarEnabled = config.gitBarEnabled ?? DEFAULT_GITBAR_ENABLED
   const sessionDeleteEnabled = config.sessionDeleteEnabled ?? config.archiveManagerEnabled ?? DEFAULT_SESSION_DELETE_ENABLED
-  const mcpManagerEnabled = config.mcpManagerEnabled ?? DEFAULT_MCP_MANAGER_ENABLED
   const initCommandEnabled = config.initCommandEnabled ?? DEFAULT_INIT_COMMAND_ENABLED
   const preciseCacheHitEnabled = config.preciseCacheHitEnabled ?? DEFAULT_PRECISE_CACHE_HIT_ENABLED
   const notificationsEnabled = config.notificationsEnabled ?? DEFAULT_NOTIFICATIONS_ENABLED
@@ -312,7 +299,7 @@ export function resolveConfig(config: UITweaksConfig = {}): ResolvedUITweaksConf
   const notifyTitleFlash = config.notifyTitleFlash ?? DEFAULT_NOTIFY_TITLE_FLASH
   const notifySystemNotification = config.notifySystemNotification ?? DEFAULT_NOTIFY_SYSTEM_NOTIFICATION
   const notifySound = config.notifySound ?? DEFAULT_NOTIFY_SOUND
-  const resolved: ResolvedUITweaksConfig = { themeStyle, particleColor, glowColorCustom, glowStrength, searchEnabled, searchEngine, bingMarket, gitBarEnabled, sessionDeleteEnabled, mcpManagerEnabled, initCommandEnabled, preciseCacheHitEnabled, notificationsEnabled, notifyOnlyWhenHidden, notifyOnComplete, notifyOnInteraction, notifyTitleFlash, notifySystemNotification, notifySound }
+  const resolved: ResolvedUITweaksConfig = { themeStyle, particleColor, glowColorCustom, glowStrength, searchEnabled, searchEngine, bingMarket, gitBarEnabled, sessionDeleteEnabled, initCommandEnabled, preciseCacheHitEnabled, notificationsEnabled, notifyOnlyWhenHidden, notifyOnComplete, notifyOnInteraction, notifyTitleFlash, notifySystemNotification, notifySound }
   return resolved
 }
 

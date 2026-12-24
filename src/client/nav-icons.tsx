@@ -4,8 +4,8 @@
  * DSH 0.3.0 opens a real seat for these: the `settings.section.icon` list slot
  * renders one glyph per Settings nav row, addressed by the section's own id,
  * and keeps the shell's generic gear only for ids with nothing registered. So
- * each of this plugin's three sections (`ui-tweaks` / `mcp` / `search`)
- * registers its own artwork here. An icon whose section is currently
+ * each of this plugin's two sections (`ui-tweaks` / `search`) registers its
+ * own artwork here. An icon whose section is currently
  * switched off is harmless: the shell only renders an icon whose id has a live
  * section row, and an unmatched id never renders.
  *
@@ -14,9 +14,8 @@
  * is outside this plugin's `dsh.client.inject` whitelist. The sliders are a
  * THREE-track variant — the host's `IconSlidersTwoOutline` is what the
  * neighbouring 内置插件 / Plugins row already shows, and two identical glyphs
- * side by side would read as one icon twice — and the plug (no host
- * equivalent) follows the same 16px / 1.3px-stroke recipe, so all three read as
- * shipped glyphs.
+ * side by side would read as one icon twice — and the globe follows the same
+ * 16px / 1.3px-stroke recipe, so both read as shipped glyphs.
  * @module dsh-ui-tweaks/client/nav-icons
  */
 
@@ -24,10 +23,10 @@ import type { ReactElement } from 'react'
 import type { PropsRuntime } from '@deepseek-ai/dsh-client-ui-slots'
 
 /** The nav rows this plugin paints, keyed by the `settings.section` id they address. */
-export type NavIconKey = 'ui-tweaks' | 'mcp' | 'search'
+export type NavIconKey = 'ui-tweaks' | 'search'
 
 /** One registration per owned section id, in nav order. */
-export const NAV_ICON_KEYS: readonly NavIconKey[] = ['ui-tweaks', 'mcp', 'search']
+export const NAV_ICON_KEYS: readonly NavIconKey[] = ['ui-tweaks', 'search']
 
 /**
  * Path data of each glyph on the host's 16px grid: stroke-only shapes painted
@@ -43,13 +42,6 @@ const GLYPHS: Record<NavIconKey, ReactElement> = {
       <circle cx="10.5" cy="8" r="1.4" />
       <path d="M2.2 12h2.8M7.8 12h6" />
       <circle cx="6.4" cy="12" r="1.4" />
-    </>
-  ),
-  mcp: (
-    <>
-      <path d="M5.9 1.8v2.4M10.1 1.8v2.4" />
-      <rect x="4.2" y="4.2" width="7.6" height="4.2" rx="1.3" />
-      <path d="M8 8.4v2.4c0 1.1-.9 2-2 2H4.5" />
     </>
   ),
   search: (

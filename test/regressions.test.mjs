@@ -6,14 +6,13 @@
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
 import { test } from 'node:test'
-import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { GitBackend, parseNumstat, parseStatusHeader, parseStatusPorcelainZ } from '../lib/git.js'
 import { loadPatchDocument, updatePatchDocument } from '../lib/patch-file.js'
 import { RouteFailure, describeFailure } from '../lib/web.js'
 import { layoutDiffRows, visibleDiffRange } from '../src/client/diffwindow.ts'
-import { MANAGER_CONFIG_KEYS, buildManagerConfig, parseYamlConfig } from '../lib/mcp.js'
 import { turnOutcomeProjectionDefinition } from '../lib/turn-outcome.js'
 import { Config, resolveConfig, withLegacySessionDeleteFlag } from '../lib/config.js'
 
@@ -38,65 +37,14 @@ test('session delete switch replaces archiveManagerEnabled and keeps legacy prof
   assert.equal(Config({}).archiveManagerEnabled.get(), undefined)
 })
 
-test('MCP YAML keeps its hand-editable extra fields', () => {
-  const input = parseYamlConfig([
-    'serverName: demo',
-    'transport: stdio',
-    'command: node',
-    'args: [server.js]',
-    'cwd: /work',
-    'failOnStartupError: true',
-    'reconnect:',
-    '  max: 3',
-    '',
-  ].join('\n'))
-  assert.equal(input.cwd, '/work')
-  assert.equal(input.failOnStartupError, true)
-  assert.deepEqual(input.reconnect, { max: 3 })
-
-  // Absent keys stay absent, so a structured-form save can keep the old ones.
-  const plain = parseYamlConfig('serverName: demo\ntransport: stdio\ncommand: node\n')
-  assert.equal('cwd' in plain, false)
-  assert.throws(
-    () => parseYamlConfig('serverName: demo\ntransport: stdio\ncommand: node\ncwd: 3\n'),
-    /cwd/,
-  )
-})
-
-test('MCP manager server config matches the mcp-manager server row fields', () => {
-  const previous = {
-    serverName: 'old', transport: 'streamable-http', url: 'https://old.example/mcp', headers: {},
-    oauth: { credentialKey: 'mcp-client/old' }, startupTimeoutMs: 15000, toolLoading: 'on-demand',
-  }
-  const next = buildManagerConfig({
-    id: 'mcp-server-demo', serverName: 'demo', transport: 'streamable-http', url: 'https://new.example/mcp',
-    headers: { Authorization: 'Bearer ${credential:DEMO_TOKEN}' }, disabled: false,
-  }, previous)
-  assert.equal(next.serverName, 'demo')
-  assert.equal(next.url, 'https://new.example/mcp')
-  assert.equal(next.startupTimeoutMs, 15000)
-  assert.equal(next.toolLoading, 'on-demand')
-  assert.deepEqual(next.oauth, previous.oauth)
-  assert.equal(next.failOnStartupError, undefined)
-  for (const key of Object.keys(next)) assert.ok(MANAGER_CONFIG_KEYS.includes(key), key)
-
-  const stdio = buildManagerConfig({
-    id: 'mcp-server-demo', serverName: 'demo', transport: 'stdio', command: 'node',
-    args: ['server.js'], env: { TOKEN: '${credential:DEMO_ENV_TOKEN}' }, disabled: false,
-  }, next)
-  assert.equal(stdio.command, 'node')
-  assert.deepEqual(stdio.args, ['server.js'])
-  assert.equal('url' in stdio, false)
-  assert.equal('headers' in stdio, false)
-  assert.equal('oauth' in stdio, false)
-  assert.equal('startupTimeoutMs' in stdio, true)
-})
-
-test('MCP YAML accepts mcp-manager server fields', () => {
-  const parsed = parseYamlConfig('serverName: demo\ntransport: streamable-http\nurl: https://example.com/mcp\ntoolLoading: on-demand\nstartupTimeoutMs: 9000\n')
-  assert.equal(parsed.toolLoading, 'on-demand')
-  assert.equal(parsed.startupTimeoutMs, 9000)
-  assert.throws(() => parseYamlConfig('serverName: demo\ntransport: stdio\ncommand: x\ntoolLoading: lazy\n'), /toolLoading/)
+test('legacy mcpManagerEnabled is accepted by Config but no longer resolved or shown', () => {
+  const parsed = Config({ mcpManagerEnabled: true, gitBarEnabled: true })
+  assert.equal(parsed.gitBarEnabled.get(), true)
+  // The old profile key is ignored by resolveConfig; it must not fail parsing
+  // or leak into the resolved client-facing settings value.
+  const resolved = resolveConfig({ mcpManagerEnabled: true })
+  assert.equal('mcpManagerEnabled' in resolved, false)
+  assert.equal(resolved.gitBarEnabled, false)
 })
 
 test('turn outcome projection validates its state instead of trusting it', () => {
@@ -281,5 +229,44 @@ test('a missing patch file starts as an empty sequence', async () => {
     assert.equal(doc.contents.items.length, 0)
   } finally {
     await rm(dir, { recursive: true, force: true })
+  }
+})
+
+test('gitbar resolves a workspace directory through its default environment', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'dut-workspace-'))
+  const alpha = join(root, 'alpha')
+  const beta = join(root, 'beta')
+  await mkdir(alpha)
+  await mkdir(beta)
+  const directories = new Map([
+    ['env-alpha', alpha],
+    ['env-beta', beta],
+  ])
+  const registry = {
+    list: () => [
+      { title: 'Alpha project', defaultEnvironmentId: 'env-alpha' },
+      { title: 'beta', defaultEnvironmentId: 'env-beta' },
+      { title: 'Broken', defaultEnvironmentId: 'env-missing' },
+    ],
+    environments: {
+      mainDirectory: (id) => {
+        const directory = directories.get(id)
+        if (directory === undefined) throw new Error('ENVIRONMENT_UNKNOWN')
+        return directory
+      },
+    },
+  }
+  const backend = new GitBackend({ get: (name) => (name === 'workspaceRegistry' ? registry : undefined) })
+  try {
+    // Exact title wins; a basename suffix is the fallback for the hero screen.
+    assert.equal(backend.resolveWorkspaceCwd('Alpha project'), alpha)
+    assert.equal(backend.resolveWorkspaceCwd('alpha'), alpha)
+    assert.equal(backend.resolveWorkspaceCwd('beta'), beta)
+    // A workspace whose environment cannot be read must not break the request.
+    assert.equal(backend.resolveWorkspaceCwd('Broken'), undefined)
+    assert.equal(backend.resolveWorkspaceCwd('missing'), undefined)
+    assert.equal(backend.resolveWorkspaceCwd(''), undefined)
+  } finally {
+    await rm(root, { recursive: true, force: true })
   }
 })
