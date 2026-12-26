@@ -25,18 +25,18 @@
  * `conversation.chat.turnTail` list slot for the suggestion card.
  */
 
-import { useEffect, useMemo, useState } from 'react'
+import { useCallback, useEffect, useMemo, useState } from 'react'
 import type { Context as ClientContext } from '@deepseek-ai/cordis'
 import type { PropsRuntime } from '@deepseek-ai/dsh-client-ui-slots'
 import type {
   ConversationNodeDefinition,
   ConversationViewNode,
 } from '@deepseek-ai/dsh-client-ui-conversation/client'
-import type { ChatNodeViewProps } from '@deepseek-ai/dsh-client-ui-chat/client'
+import type { ChatConversationViewNode, ChatNodeViewProps, ChatSnapshot } from '@deepseek-ai/dsh-client-ui-chat/client'
 // Type-only: activates the `tool.call.toolview` keyed slot this module shadows.
 import type {} from '@deepseek-ai/dsh-client-ui-tool/client'
 import type { TodoItem } from '@deepseek-ai/dsh-tool-todo/client'
-import { parseFlowNextSteps, summarizeFlowTodos } from './flowcards-model.ts'
+import { latestTodoFlowKey, parseFlowNextSteps, summarizeFlowTodos } from './flowcards-model.ts'
 
 /** The custom Chat node kind and the two slot-registration ids. */
 export const TODO_FLOW_KIND = 'dsh-ui-tweaks-todo-flow'
@@ -54,6 +54,22 @@ declare module '@deepseek-ai/dsh-client-ui-chat/client' {
   interface ChatNodeDataMap {
     'dsh-ui-tweaks-todo-flow': TodoFlowData
   }
+}
+
+/**
+ * Newest todo-flow node per materialized-node array. `snapshot.nodes.values()`
+ * returns the same cached array until a node changes, so every todo-flow view
+ * in one snapshot shares a single scan instead of each scanning every node.
+ */
+const latestTodoKeyCache = new WeakMap<readonly ChatConversationViewNode[], string | null>()
+
+function latestTodoKey(snapshot: ChatSnapshot): string | undefined {
+  const nodes = snapshot.nodes.values()
+  const cached = latestTodoKeyCache.get(nodes)
+  if (cached !== undefined) return cached ?? undefined
+  const latest = latestTodoFlowKey(nodes, TODO_FLOW_KIND) ?? null
+  latestTodoKeyCache.set(nodes, latest)
+  return latest ?? undefined
 }
 
 /**
@@ -119,26 +135,27 @@ function TodoStatusIcon({ status, label }: { status: TodoStatus; label: string }
   )
 }
 
-/** One task row in the message-flow checklist. */
-function TodoFlowNodeView({ node, useChat, useProjection, t }: TodoFlowNodeViewProps) {
+/**
+ * Every todo/write node stays mounted, but only the newest one mounts the
+ * card: older snapshots belong to past steps and would duplicate the list.
+ * The newest-node lookup itself is shared and cached per snapshot, so this
+ * outer view does O(1) work after the first selector of a snapshot.
+ */
+function TodoFlowNodeView(props: TodoFlowNodeViewProps) {
+  const { node, useChat } = props
+  const isNewest = useChat(snapshot => latestTodoKey(snapshot) === node.key)
+  if (!isNewest) return null
+  return <NewestTodoFlowCard {...props} />
+}
+
+/** The newest todo-flow node is the only one that subscribes to `todos`. */
+function NewestTodoFlowCard({ node, useProjection, t }: TodoFlowNodeViewProps) {
   // Read the current projection (not only the event's frozen snapshot): when
-  // the latest todo_write changes the list, every snapshot node re-renders and
-  // the newest node carries the current checklist.
+  // the latest todo_write changes the list, this newest node carries the
+  // current checklist.
   const todos = useProjection('todos')
-  // Only the newest todo-flow node in the loaded chat renders — older
-  // snapshots belong to past steps and would duplicate the checklist.
-  const isNewest = useChat(snapshot => {
-    let newest: { key: string; anchorSeq: number } | undefined
-    for (const candidate of snapshot.nodes.values()) {
-      if (candidate.kind !== TODO_FLOW_KIND) continue
-      if (newest === undefined || candidate.anchorSeq >= newest.anchorSeq) {
-        newest = { key: candidate.key, anchorSeq: candidate.anchorSeq }
-      }
-    }
-    return newest?.key === node.key
-  })
   const summary = summarizeFlowTodos(todos ?? node.data.todos)
-  if (!isNewest || summary === null) return null
+  if (summary === null) return null
   return (
     <section className="dut-flow-todo" data-testid="dut-flow-todo" aria-label={t('flowTodoTitle')}>
       <ul className="dut-flow-todo-list">
@@ -172,33 +189,45 @@ interface ToolCallRootLike {
  * Its summary, question and option labels/prompts all come from the
  * `suggest_next_steps` tool call the model made in this turn.
  */
-export function NextStepsCard({ turn, useChat, useInput, inputActions, t }: NextStepsCardProps) {
-  const argsRaw = useChat(snapshot => {
-    let found = ''
-    for (const node of snapshot.nodes.values()) {
-      if (node.kind !== 'tool-call') continue
-      const location = node.location
-      const nodeTurn = location.kind === 'turn' || location.kind === 'step' ? location.turn.turn : undefined
-      if (nodeTurn !== undefined && nodeTurn !== turn.turn) continue
+export function NextStepsCard(props: NextStepsCardProps) {
+  const { turn, useChat } = props
+  // Every loaded turn has a turn-tail, but only the newest turn needs the
+  // card's heavier hooks (node lookup, input subscription, keydown listener).
+  // Old turns stop at this O(1) selector and mount nothing else.
+  const isLatest = useChat(snapshot => snapshot.timeline.turnOrder.at(-1) === turn.turn)
+  if (!isLatest) return null
+  return <LatestNextStepsCard {...props} />
+}
+
+/** The only turn-tail instance that scans nodes and subscribes to the input. */
+function LatestNextStepsCard({ turn, useChat, useInput, inputActions, t }: NextStepsCardProps) {
+  const readArgsRaw = useCallback((snapshot: ChatSnapshot) => {
+    // Only this turn's nodes are relevant: locations.getTurn returns its
+    // ordered node keys, so walk backwards to the last suggest_next_steps call
+    // instead of scanning every node in the whole loaded conversation.
+    const keys = snapshot.locations.getTurn(turn.turn)
+    for (let index = keys.length - 1; index >= 0; index -= 1) {
+      const node = snapshot.nodes.get(keys[index] as string)
+      if (node?.kind !== 'tool-call') continue
       const root = (node.data as { readonly root?: ToolCallRootLike }).root
       if (root === undefined) continue
       const name = root.name ?? root.call?.name
       if (name !== NEXT_STEPS_TOOL_NAME) continue
       const raw = root.argsRaw ?? root.call?.argsRaw
-      if (typeof raw === 'string' && raw.trim() !== '') found = raw
+      if (typeof raw === 'string' && raw.trim() !== '') return raw
     }
-    return found
-  })
+    return ''
+  }, [turn.turn])
+  // Stable selector: typing in the composer re-renders this card (draft is a
+  // hook input) but the unchanged chat snapshot reuses the memoized lookup.
+  const argsRaw = useChat(readArgsRaw)
   const next = useMemo(() => parseFlowNextSteps(argsRaw), [argsRaw])
   const draft = useInput(state => state.draft) ?? ''
   const [closed, setClosed] = useState(false)
   // Show the card as soon as the model has made the call; if this turn ends
   // abnormally (error/aborted) the ended-but-not-completed state hides it.
   const endedWell = turn.end === undefined || turn.end.data.reason.kind === 'completed'
-  // Only the newest turn may show the card: once the user replies, a newer
-  // turn becomes the latest and this turn's suggestion is no longer relevant.
-  const isLatest = useChat(snapshot => snapshot.timeline.turnOrder.at(-1) === turn.turn)
-  const visible = isLatest && endedWell && next !== null
+  const visible = endedWell && next !== null
 
   // Tab fills the first suggestion only while (a) this card is showing and
   // (b) the composer is empty and actually focused. It is scoped to the

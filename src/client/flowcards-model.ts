@@ -48,6 +48,30 @@ export function summarizeFlowTodos(
   return { items, total: items.length, completed, inProgress, pending }
 }
 
+/** Minimal chat-node fields needed to pick the newest todo-flow node. */
+export interface FlowTodoNodeRef {
+  readonly key: string
+  readonly kind: string
+  readonly anchorSeq: number
+}
+
+/**
+ * Pick the key of the newest todo-flow node among the materialized chat nodes.
+ * The browser half caches this per `nodes.values()` array, so every todo-flow
+ * view shares one scan per snapshot instead of scanning all nodes itself.
+ */
+export function latestTodoFlowKey(
+  nodes: readonly FlowTodoNodeRef[],
+  kind: string,
+): string | undefined {
+  let newest: FlowTodoNodeRef | undefined
+  for (const candidate of nodes) {
+    if (candidate.kind !== kind) continue
+    if (newest === undefined || candidate.anchorSeq >= newest.anchorSeq) newest = candidate
+  }
+  return newest?.key
+}
+
 /** One clickable next-step option supplied by the model. */
 export interface FlowNextStepOption {
   readonly label: string

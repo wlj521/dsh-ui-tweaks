@@ -80,21 +80,34 @@ export const nextStepsTool = defineTool({
  */
 export function installNextStepsTool(ctx: Context): void {
   ctx.inject(['tools'], (toolsCtx) => {
-    let disposeTool: (() => void) | undefined
-    const sync = (): void => {
-      const enabled = messageFlowEnabled(ctx)
-      if (enabled && disposeTool === undefined) {
-        disposeTool = toolsCtx.tools.register(nextStepsTool)
-      } else if (!enabled && disposeTool !== undefined) {
-        disposeTool()
-        disposeTool = undefined
-      }
-    }
     toolsCtx.effect(() => {
+      let disposeTool: (() => void) | undefined
+      let disposed = false
+      const sync = (): void => {
+        if (disposed) return
+        const enabled = messageFlowEnabled(ctx)
+        if (enabled && disposeTool === undefined) {
+          disposeTool = toolsCtx.tools.register(nextStepsTool)
+        } else if (!enabled && disposeTool !== undefined) {
+          disposeTool()
+          disposeTool = undefined
+        }
+      }
       const off = ctx.on('settings/document-updated', () => { sync() })
       sync()
-      void ctx.fiber.await().then(() => { sync() })
+      // settings.describe() only lists ACTIVE plugin entries: inside apply()
+      // our own fiber is still LOADING, so the first synchronous read sees
+      // "off". Reconcile once the plugin fiber is active, but ignore the
+      // continuation if this effect was disposed while the await was pending.
+      void ctx.fiber.await().then(
+        () => { sync() },
+        (error: unknown) => {
+          if (disposed) return
+          ctx.logger.warn('[dsh-ui-tweaks] next-steps tool initial sync failed: %s', error instanceof Error ? error.message : String(error))
+        },
+      )
       return () => {
+        disposed = true
         off()
         disposeTool?.()
         disposeTool = undefined

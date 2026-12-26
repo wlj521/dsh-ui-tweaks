@@ -13,9 +13,87 @@ import { GitBackend, parseNumstat, parseStatusHeader, parseStatusPorcelainZ } fr
 import { loadPatchDocument, updatePatchDocument } from '../lib/patch-file.js'
 import { RouteFailure, describeFailure } from '../lib/web.js'
 import { layoutDiffRows, visibleDiffRange } from '../src/client/diffwindow.ts'
-import { parseFlowNextSteps, summarizeFlowTodos } from '../src/client/flowcards-model.ts'
+import { latestTodoFlowKey, parseFlowNextSteps, summarizeFlowTodos } from '../src/client/flowcards-model.ts'
+import { installNextStepsTool, nextStepsTool } from '../lib/next-steps-tool.js'
 import { turnOutcomeProjectionDefinition } from '../lib/turn-outcome.js'
 import { Config, resolveConfig, withLegacySessionDeleteFlag } from '../lib/config.js'
+
+function deferred() {
+  let resolve
+  let reject
+  const promise = new Promise((res, rej) => {
+    resolve = res
+    reject = rej
+  })
+  return { promise, resolve, reject }
+}
+
+function flushMicrotasks() {
+  return new Promise(resolve => setImmediate(resolve))
+}
+
+/** Minimal fake of the Cordis contexts used by installNextStepsTool. */
+function createToolInstallHarness({ initialEnabled = false } = {}) {
+  let enabled = initialEnabled
+  const fiberGate = deferred()
+  const listeners = new Set()
+  const warnings = []
+  const registered = []
+  let effectCleanup
+  const toolsCtx = {
+    tools: {
+      register(tool) {
+        registered.push(tool)
+        return () => {
+          const index = registered.indexOf(tool)
+          if (index >= 0) registered.splice(index, 1)
+        }
+      },
+    },
+    effect(fn) {
+      const cleanup = fn()
+      effectCleanup = typeof cleanup === 'function' ? cleanup : undefined
+      return () => {
+        if (effectCleanup === undefined) return
+        const run = effectCleanup
+        effectCleanup = undefined
+        run()
+      }
+    },
+  }
+  const ctx = {
+    inject(_deps, callback) {
+      callback(toolsCtx)
+      return toolsCtx
+    },
+    on(event, listener) {
+      if (event === 'settings/document-updated') listeners.add(listener)
+      return () => { listeners.delete(listener) }
+    },
+    settings: {
+      describe() {
+        return enabled ? [{ ns: 'ui-tweaks', value: { messageFlowEnabled: true } }] : []
+      },
+    },
+    fiber: { await: () => fiberGate.promise },
+    logger: { warn: (...args) => { warnings.push(args) } },
+  }
+  return {
+    ctx,
+    fiberGate,
+    warnings,
+    registered,
+    get listenerCount() { return listeners.size },
+    setEnabled(next) { enabled = next },
+    emitSettings() { for (const listener of [...listeners]) listener('ui-tweaks', 1) },
+    disposeEffect() {
+      if (effectCleanup === undefined) return
+      const cleanup = effectCleanup
+      effectCleanup = undefined
+      cleanup()
+    },
+  }
+}
 
 test('session delete switch replaces archiveManagerEnabled and keeps legacy profiles working', () => {
   assert.equal(resolveConfig({}).sessionDeleteEnabled, false)
@@ -73,6 +151,20 @@ test('message-flow todo summary keeps every item visible until the whole list is
   assert.equal(summarizeFlowTodos(undefined), null)
 })
 
+test('newest todo-flow node lookup picks the highest anchorSeq among mixed chat nodes', () => {
+  const nodes = [
+    { key: 'user-1', kind: 'user', anchorSeq: 10 },
+    { key: 'todo-1', kind: 'dsh-ui-tweaks-todo-flow', anchorSeq: 20 },
+    { key: 'tool-1', kind: 'tool-call', anchorSeq: 30 },
+    { key: 'todo-2', kind: 'dsh-ui-tweaks-todo-flow', anchorSeq: 40 },
+    { key: 'todo-old', kind: 'dsh-ui-tweaks-todo-flow', anchorSeq: 15 },
+  ]
+  assert.equal(latestTodoFlowKey(nodes, 'dsh-ui-tweaks-todo-flow'), 'todo-2')
+  assert.equal(latestTodoFlowKey(nodes, 'tool-call'), 'tool-1')
+  assert.equal(latestTodoFlowKey(nodes, 'missing-kind'), undefined)
+  assert.equal(latestTodoFlowKey([], 'dsh-ui-tweaks-todo-flow'), undefined)
+})
+
 test('message-flow next steps come from the model-authored suggest_next_steps tool call', () => {
   const raw = JSON.stringify({
     summary: '已核对三个文件，问题已定位。',
@@ -93,6 +185,58 @@ test('message-flow next steps come from the model-authored suggest_next_steps to
   assert.equal(parseFlowNextSteps(''), null)
   assert.equal(parseFlowNextSteps('not json'), null)
   assert.equal(parseFlowNextSteps('{"summary":"x","options":[]}'), null)
+})
+
+test('next-steps tool does not register after its effect is disposed while fiber.await is pending', async () => {
+  const harness = createToolInstallHarness({ initialEnabled: true })
+  installNextStepsTool(harness.ctx)
+  assert.equal(harness.registered.length, 1)
+  harness.disposeEffect()
+  assert.equal(harness.registered.length, 0)
+  assert.equal(harness.listenerCount, 0)
+  harness.fiberGate.resolve()
+  await flushMicrotasks()
+  assert.equal(harness.registered.length, 0)
+})
+
+test('next-steps tool follows the switch after fiber activation and cleans up on disposal', async () => {
+  const harness = createToolInstallHarness()
+  installNextStepsTool(harness.ctx)
+  assert.equal(harness.registered.length, 0)
+  harness.setEnabled(true)
+  harness.fiberGate.resolve()
+  await flushMicrotasks()
+  assert.equal(harness.registered.length, 1)
+  assert.equal(harness.registered[0], nextStepsTool)
+  harness.setEnabled(false)
+  harness.emitSettings()
+  assert.equal(harness.registered.length, 0)
+  harness.setEnabled(true)
+  harness.emitSettings()
+  assert.equal(harness.registered.length, 1)
+  harness.disposeEffect()
+  assert.equal(harness.registered.length, 0)
+  assert.equal(harness.listenerCount, 0)
+})
+
+test('next-steps tool reports a fiber startup failure without registering', async () => {
+  const harness = createToolInstallHarness()
+  installNextStepsTool(harness.ctx)
+  harness.fiberGate.reject(new Error('startup failed'))
+  await flushMicrotasks()
+  assert.equal(harness.registered.length, 0)
+  assert.equal(harness.warnings.length, 1)
+  assert.match(String(harness.warnings[0][0]), /next-steps tool initial sync failed/)
+})
+
+test('next-steps tool ignores a late fiber rejection after disposal', async () => {
+  const harness = createToolInstallHarness()
+  installNextStepsTool(harness.ctx)
+  harness.disposeEffect()
+  harness.fiberGate.reject(new Error('late startup failure'))
+  await flushMicrotasks()
+  assert.equal(harness.warnings.length, 0)
+  assert.equal(harness.registered.length, 0)
 })
 
 test('turn outcome projection validates its state instead of trusting it', () => {
