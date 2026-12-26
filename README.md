@@ -2,9 +2,11 @@
 
 [English](https://github.com/wlj521/dsh-ui-tweaks/blob/main/README.en.md) | **中文**
 
-> **版本**：当前 **v0.32.1**，要求 **DSH v0.4.0-alpha.1**（`engines.dsh: ^0.4.0-alpha.1`）。宿主 `@deepseek-ai/dsh-*` peer 依赖统一为 `^0.4.0-alpha.1`；`@deepseek-ai/cordis` 为 `^4.2.2-alpha.3`，`@deepseek-ai/schemastery` 为 `^3.20.2-alpha.3`，React / React DOM peer 为 `^19.3.1`；运行时依赖为 `yaml 2.9.0`（开发依赖同样对齐到上述 DSH / cordis / schemastery 版本）。v0.31.0 起不再兼容 DSH 0.3.x——旧宿主请继续用 v0.30.0（支持 DSH 0.3.0-rc.4），还留在 0.2.x 的环境请继续用 v0.25.x。
+> **版本**：当前 **v0.33.0**，要求 **DSH v0.4.0-alpha.1**（`engines.dsh: ^0.4.0-alpha.1`）。宿主 `@deepseek-ai/dsh-*` peer 依赖统一为 `^0.4.0-alpha.1`；`@deepseek-ai/cordis` 为 `^4.2.2-alpha.3`，`@deepseek-ai/schemastery` 为 `^3.20.2-alpha.3`，React / React DOM peer 为 `^19.3.1`；运行时依赖为 `yaml 2.9.0`（开发依赖同样对齐到上述 DSH / cordis / schemastery 版本）。v0.31.0 起不再兼容 DSH 0.3.x——旧宿主请继续用 v0.30.0（支持 DSH 0.3.0-rc.4），还留在 0.2.x 的环境请继续用 v0.25.x。
+>
+> **v0.33.0 变更**：移除消息流任务清单，只保留下一步提示卡（`messageFlowEnabled` 现在只控制下一步提示）；DSH 原生待办面板恢复显示。
 
-[DeepSeek Harness](https://deepseek-harness.github.io/deepseek-harness/)（DSH）插件：在设置面板里实时调整对话界面——**主题皮肤**（默认 / 柔光 · 8 色可选）、**消息流任务卡片**、**GitBar**（会话头部的分支胶囊 + 右侧边栏里的代码差异标签页）、**缓存命中率两位小数**，以及三个可开关的独立模块：**删除会话**、**网络搜索**、**任务提醒**，外加 **`/init` 斜杠命令**。
+[DeepSeek Harness](https://deepseek-harness.github.io/deepseek-harness/)（DSH）插件：在设置面板里实时调整对话界面——**主题皮肤**（默认 / 柔光 · 8 色可选）、**下一步提示卡**、**GitBar**（会话头部的分支胶囊 + 右侧边栏里的代码差异标签页）、**缓存命中率两位小数**，以及三个可开关的独立模块：**删除会话**、**网络搜索**、**任务提醒**，外加 **`/init` 斜杠命令**。
 
 所有改动**即时生效**，无需刷新页面。
 
@@ -27,7 +29,7 @@
 
 ### 交互与工具
 
-- **消息流任务卡片**（默认关闭）：开启后把 `todo_write` 的 `todo/write` 事件渲染成**对话消息流里**的任务清单——**进行中是旋转的圆圈、已完成是圈内打勾、待完成是虚线圆圈**，所有条目始终可见（已完成的不会隐藏），**全部完成后整张卡片才消失**；同时盖住输入框上方 DSH 自带的 TodoPanel。最新一个正常结束的回合末尾会读模型在该轮调用的 `suggest_next_steps` 工具（本轮的 summary + question + options）渲染**下一步提示卡**（用户一旦发新消息进入下一轮，旧提示立即收起；该工具仅在开关打开时注册，工具行本身隐藏）；点选项通过 `inputActions.setDraft()` 把对应请求填进输入框（Enter 发送），空草稿聚焦输入框时按 Tab 填入第一条。选项随当轮对话内容变化，不再使用写死的「查看项目结构」「检查最近提交」。开关关闭时所有注册立即卸载。实现见 `src/client/flowcards.tsx`、`src/next-steps-tool.ts`。
+- **下一步提示卡**（默认关闭）：最新一个正常结束的回合末尾会读模型在该轮调用的 `suggest_next_steps` 工具（本轮的 summary + question + options），在消息流末尾渲染**下一步提示卡**（用户一旦发新消息进入下一轮，旧提示立即收起；该工具仅在开关打开时注册，工具行本身隐藏）；点选项通过 `inputActions.setDraft()` 把对应请求填进输入框（Enter 发送），空草稿聚焦输入框时按 Tab 填入第一条。选项随当轮对话内容变化，不使用写死的模板。开关关闭时该卡片、样式与工具的注册立即卸载。实现见 `src/client/flowcards.tsx`、`src/next-steps-tool.ts`。
 - **GitBar**（默认关闭）：git 仓库会话的标配两件套——会话头部的**分支胶囊**，加上右侧边栏（文件旁）的**代码差异**标签页。有未提交改动时，分支胶囊与代码差异页签上都带小黄点。
   - **分支胶囊**：位于会话标题旁，显示当前分支名。点击**向下**弹出分支面板——本地 / 远程分支列表（点击即 `git switch`），底部可**新建分支**（`git switch -c` 并自动切换），支持分支重命名与删除。**头部当前分支右侧是拉取按钮**（`git pull --ff-only`：只快进，分叉时中止并显示 git 自己的报错而不悄悄合并；无 upstream 的分支不显示该按钮）。
   - **提交图谱**：面板里的「图谱」打开对话框——最近 150 条提交（`git log --date-order --all`）按拓扑自动分 lane，渲染成彩色 SVG 分叉图：圆点是提交、曲线是 fork/merge，各分支线独立着色，合并弧线汇入目标分支并采用其颜色；行悬停高亮，右上角可刷新。旁边的 **Tag** 管理支持新建 / 推送 / 删除（删除需二次确认）。
@@ -70,7 +72,7 @@
     particleColor: mint           # 光晕色：mint/electric/violet/sky/amber/coral/rose/silver（默认 mint）
     glowStrength: subtle          # 光晕强度：off/subtle/soft（默认 subtle；改它需要重启 dsh web 一次）
     preciseCacheHitEnabled: true  # 默认 false，缓存命中率两位小数
-    messageFlowEnabled: true      # 默认 false，开启消息流任务卡片与下一步提示
+    messageFlowEnabled: true      # 默认 false，开启下一步提示卡
     searchEnabled: true           # 默认 false，接管内置 web_search 并显示「网络搜索」页
     searchEngine: exa             # 默认 bing；bing/ddg/exa/tavily/keenable/perplexity/deepseek
     bingMarket: zh-CN             # 默认 zh-CN，仅对 Bing 生效
@@ -110,8 +112,8 @@ npx -y @deepseek-ai/dsh plugin --profile desktop add github:wlj521/dsh-ui-tweaks
 `add` 后面的包说明会**原样转发给 pnpm**，因此可以指定版本——npm 包用 `@版本号`，GitHub 源码用 `#tag`：
 
 ```bash
-npx -y @deepseek-ai/dsh plugin --profile desktop add dsh-ui-tweaks@0.32.1                    # 锁定 npm 版本
-npx -y @deepseek-ai/dsh plugin --profile desktop add github:wlj521/dsh-ui-tweaks#v0.32.1     # 锁定 git tag
+npx -y @deepseek-ai/dsh plugin --profile desktop add dsh-ui-tweaks@0.33.0                    # 锁定 npm 版本
+npx -y @deepseek-ai/dsh plugin --profile desktop add github:wlj521/dsh-ui-tweaks#v0.33.0     # 锁定 git tag
 ```
 
 ### 方式三：本地目录（在桌面端点选，无需命令行）
@@ -159,7 +161,7 @@ npx -y @deepseek-ai/dsh plugin --profile desktop add .    # 从本目录作为 b
 - **网络搜索**（服务端 `src/search.ts` + `src/search-web.ts` + 浏览器端 `src/client/search.tsx`）：`createSearchProvider` 注册进 `ctx.web` 的搜索接缝，引擎从 `ui-tweaks.searchEngine` 实时读取，失败按 `ENGINE_ORDER` 逐个回退；API key 只经凭据中心解析（`~/.dsh/.credentials.yaml` → 环境变量），从不进设置文档。同源路由 `/_dsh/ui-tweaks/search` 负责密钥读写、引擎连通性测试，以及把开关同步到 profile 补丁里 `web` 条目的 `searchProvider`（写入前先比对目标状态，避免启动自检触发重载循环）。
 - **任务提醒**（`src/client/notifier.ts`）：纯逻辑模块（无 React），在 `ctx.effect` 中直订 `ctx.sessions.list` 快照流，对全部非空、非子代理会话做前后对比：`running` true→false 且无挂起交互 → 完成事件；`pendingInteraction`（'approval' / 'plan-review' / 'question'，即侧边栏黄点分类）出现 → 交互事件；后台会话的宿主 `completed` 绿点升沿同样计为完成。结束原因来自服务端 [`dshTurnOutcome` 投影](src/turn-outcome.ts)（last-wins fold 会话日志的 `turn/end.reason`）并随列表行 `projectionValues` 下发——completed/max-tokens 按「任务完成」、aborted/interrupted 按「任务已中断」、error 按「请求失败」（附截断错误消息）播报；投影缺失或未随本次跳变更新时退回普通完成播报。三通道各自静默降级——标题闪烁用 `setInterval` 交替写 `document.title`，`focus`/`visibilitychange` 时恢复；系统通知带 `tag` 去重、`onclick` 里 `window.focus()` + `openSession(id)` 直达会话、`silent` 跟随提示音开关避免双重响铃；提示音由 WebAudio 振荡器现场合成双音包络。防打扰：首帧只武装基线、只在跳变沿触发、同会话同类 2s 冷却、同完成 30s 内不重复；「仅页面不可见时」等开关经 `readState` 每拍重读实时生效，改动无需重装监视器。
 - **缓存命中率两位小数**（`src/client/cachehit.tsx`）：挂在 `conversation.composer.dock`（输入框卡片下方承载原生统计条的横条）的**空渲染座位**——组件本身不画任何东西，只通过框架第五标准 hook `useProjection('tokenUsage')` 读取会话的 token 用量投影（未缓存输入 / 缓存读取 / 缓存写入 / 输出四个不相交桶），按 `缓存读取 ÷ (未缓存输入 + 缓存读取 + 缓存写入)` 算出精确占比后 `.toFixed(2)`，再把统计条里匹配「缓存命中 N%」/ "Cache hit N%" 的文本原地改写为两位小数——新版 DSH 的用量 pill 把该数字渲染为分隔符后的裸文本节点（附带按钮 `aria-label` 与点开的用量对话框里的同值行，一并改写；按回合的用量对话框用自己的分母，不碰）——布局、截断省略与 tooltip 行为全部保留 DSH 原样。一个 MutationObserver 监听文档子树，React 重绘统计行或打开对话框时自动重打（写入幂等，改写一次后即收敛）；开关关闭或会话切换时恢复原始文本并断开监听。
-- **消息流任务卡片**（`src/client/flowcards.tsx`）：`messageFlowEnabled` 打开时用 `ctx.uiConversation.events.register(todoFlowDefinition)` 注册 `dsh-ui-tweaks-todo-flow` Conversation 节点（match `todo/write`，`buildViewNode` 产 `target: 'chat'`、`groupTree: 'turn'` 的节点），在 `conversation.chat.node` 的该 key 下渲染；最新节点读 `useProjection('todos')`，`summarizeFlowTodos` 返回全部条目并给出 completed/inProgress/pending 计数（全完成后才 null）；`conversation.input.dock` 的 `id: todo` 用 `priority: -1` 的空条目盖住 DSH 原生 TodoPanel。下一步卡由 `conversation.chat.turnTail` 的 `dsh-ui-tweaks-next-steps` 条目渲染，从当轮 `tool-call` 节点里取 `suggest_next_steps` 的 `argsRaw` 解析（`parseFlowNextSteps`），`tool.call.toolview` 的 `key: suggest_next_steps` 空层隐藏该工具行；宿主 `src/next-steps-tool.ts` 用 `ctx.tools.register(defineTool(...))` 注册该工具（仅 `messageFlowEnabled` 为真时；`settings/document-updated` 事件实时增删），参数 summary/question/options[{label,prompt}]。`turn.end?.data.reason.kind === 'completed'`（回合尚未结束时可先显示，异常结束隐藏）只显示正常完成的回合；且 `timeline.turnOrder.at(-1) === turn.turn` 只让最新一轮显示（用户发新消息后旧提示收起）；读 `useInput().draft`、调 `inputActions.setDraft`；空草稿时 Tab 填入第一条。开关关闭时事件定义、slot 注册和样式表一起卸载。
+- **下一步提示卡**（`src/client/flowcards.tsx`）：由 `conversation.chat.turnTail` 的 `dsh-ui-tweaks-next-steps` 条目渲染，从当轮 `tool-call` 节点里取 `suggest_next_steps` 的 `argsRaw` 解析（`parseFlowNextSteps`），`tool.call.toolview` 的 `key: suggest_next_steps` 空层隐藏该工具行；宿主 `src/next-steps-tool.ts` 用 `ctx.tools.register(defineTool(...))` 注册该工具（仅 `messageFlowEnabled` 为真时；`settings/document-updated` 事件实时增删），参数 summary/question/options[{label,prompt}]。`turn.end?.data.reason.kind === 'completed'`（回合尚未结束时可先显示，异常结束隐藏）只显示正常完成的回合；且 `timeline.turnOrder.at(-1) === turn.turn` 只让最新一轮显示（用户发新消息后旧提示收起）；读 `useInput().draft`、调 `inputActions.setDraft`；空草稿时 Tab 填入第一条。开关关闭时 slot 注册和样式表一起卸载。`messageFlowEnabled` 是沿用旧配置的键名，现在只控制下一步提示。
 
 ## 协议
 

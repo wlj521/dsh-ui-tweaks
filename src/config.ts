@@ -95,10 +95,11 @@ export interface UITweaksConfig {
    */
   preciseCacheHitEnabled?: boolean
   /**
-   * Whether message-flow task cards are shown: the todo_write task list is
-   * rendered inside the conversation flow (every item stays visible until the
-   * whole list is completed), and a next-step suggestion card appears after
-   * the latest completed turn. Off by default; users turn it on in Settings.
+   * Whether the message-flow next-step suggestion card is shown after the
+   * latest completed turn. The model supplies it through the
+   * `suggest_next_steps` tool, which is registered only while this is on.
+   * Off by default; users turn it on in Settings. The historical key name is
+   * kept so existing profiles keep their choice.
    */
   messageFlowEnabled?: boolean
   /**
@@ -203,7 +204,7 @@ export const DEFAULT_INIT_COMMAND_ENABLED = false
 /** The precise cache-hit readout defaults to off; users turn it on in Settings. */
 export const DEFAULT_PRECISE_CACHE_HIT_ENABLED = false
 
-/** Message-flow task cards default to off; users turn it on in Settings. */
+/** Message-flow next-step suggestions default to off; users turn it on in Settings. */
 export const DEFAULT_MESSAGE_FLOW_ENABLED = false
 
 /** Task notifications default to off; users turn them on in Settings. */
@@ -274,7 +275,7 @@ export interface ResolvedUITweaksConfig {
   initCommandEnabled: boolean
   /** Whether the stats line's cache-hit figure keeps two decimals. */
   preciseCacheHitEnabled: boolean
-  /** Whether message-flow task cards and next-step prompts are shown. */
+  /** Whether the message-flow next-step suggestion card is shown and its tool is registered. */
   messageFlowEnabled: boolean
   /** Whether task notifications (title flash / system notification / chime) are active. */
   notificationsEnabled: boolean

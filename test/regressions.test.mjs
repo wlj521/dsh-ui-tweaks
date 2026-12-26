@@ -19,7 +19,7 @@ import { SessionDeleteBackend } from '../lib/session-delete.js'
 import { RouteFailure, describeFailure } from '../lib/web.js'
 import { cleanupCacheHitDom, planCacheHitPatch, rewriteCacheHitText } from '../src/client/cachehit-rewrite.ts'
 import { layoutDiffRows, visibleDiffRange } from '../src/client/diffwindow.ts'
-import { latestTodoFlowKey, parseFlowNextSteps, summarizeFlowTodos } from '../src/client/flowcards-model.ts'
+import { parseFlowNextSteps } from '../src/client/flowcards-model.ts'
 import { installNextStepsTool, nextStepsTool } from '../lib/next-steps-tool.js'
 import { turnOutcomeProjectionDefinition } from '../lib/turn-outcome.js'
 import { Config, resolveConfig, withLegacySessionDeleteFlag } from '../lib/config.js'
@@ -132,43 +132,11 @@ test('legacy mcpManagerEnabled is accepted by Config but no longer resolved or s
   assert.equal(resolved.gitBarEnabled, false)
 })
 
-test('message-flow task cards switch defaults off and resolves both ways', () => {
+test('message-flow next-step switch defaults off and resolves both ways', () => {
   assert.equal(resolveConfig({}).messageFlowEnabled, false)
   assert.equal(resolveConfig({ messageFlowEnabled: true }).messageFlowEnabled, true)
   assert.equal(Config({}).messageFlowEnabled.get(), false)
   assert.equal(Config({ messageFlowEnabled: true }).messageFlowEnabled.get(), true)
-})
-
-test('message-flow todo summary keeps every item visible until the whole list is completed', () => {
-  const summary = summarizeFlowTodos([
-    { content: '已完成项', status: 'completed' },
-    { content: '正在做', status: 'in_progress' },
-    { content: '还没做', status: 'pending' },
-    { content: '另一个已完成项', status: 'completed' },
-  ])
-  assert.deepEqual(summary?.items.map(item => item.content), ['已完成项', '正在做', '还没做', '另一个已完成项'])
-  assert.equal(summary?.completed, 2)
-  assert.equal(summary?.inProgress, 1)
-  assert.equal(summary?.pending, 1)
-  assert.equal(summary?.total, 4)
-  assert.equal(summarizeFlowTodos([{ content: 'done', status: 'completed' }]), null)
-  assert.equal(summarizeFlowTodos([]), null)
-  assert.equal(summarizeFlowTodos(null), null)
-  assert.equal(summarizeFlowTodos(undefined), null)
-})
-
-test('newest todo-flow node lookup picks the highest anchorSeq among mixed chat nodes', () => {
-  const nodes = [
-    { key: 'user-1', kind: 'user', anchorSeq: 10 },
-    { key: 'todo-1', kind: 'dsh-ui-tweaks-todo-flow', anchorSeq: 20 },
-    { key: 'tool-1', kind: 'tool-call', anchorSeq: 30 },
-    { key: 'todo-2', kind: 'dsh-ui-tweaks-todo-flow', anchorSeq: 40 },
-    { key: 'todo-old', kind: 'dsh-ui-tweaks-todo-flow', anchorSeq: 15 },
-  ]
-  assert.equal(latestTodoFlowKey(nodes, 'dsh-ui-tweaks-todo-flow'), 'todo-2')
-  assert.equal(latestTodoFlowKey(nodes, 'tool-call'), 'tool-1')
-  assert.equal(latestTodoFlowKey(nodes, 'missing-kind'), undefined)
-  assert.equal(latestTodoFlowKey([], 'dsh-ui-tweaks-todo-flow'), undefined)
 })
 
 test('message-flow next steps come from the model-authored suggest_next_steps tool call', () => {

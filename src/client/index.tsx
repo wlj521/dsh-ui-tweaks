@@ -53,7 +53,7 @@ import { SessionDeleteMenuItem, installSessionMenuStyles, SESSION_DELETE_MENU_ID
 import { installSearchStyles, SEARCH_ROUTE, SearchSection } from './search.tsx'
 import { installSelectMenuStyles } from './select-menu.tsx'
 import { PreciseCacheHitEntry } from './cachehit.tsx'
-import { installMessageFlowCards } from './flowcards.tsx'
+import { installNextStepsCard } from './flowcards.tsx'
 import { disposeNotifierResources, installTaskNotifier, previewAlerts, requestNotifyPermission } from './notifier.ts'
 import { NAV_ICON_KEYS, SectionNavIcon } from './nav-icons.tsx'
 import { isDesktopShell } from './shell.ts'
@@ -172,7 +172,7 @@ interface TweaksValue {
   initCommandEnabled?: boolean
   /** Whether the stats-line cache-hit figure keeps two decimals. Keep in sync with src/config.ts. */
   preciseCacheHitEnabled?: boolean
-  /** Whether message-flow task cards and next-step prompts are shown. Keep in sync with src/config.ts. */
+  /** Whether the message-flow next-step suggestion card is shown. Keep in sync with src/config.ts. */
   messageFlowEnabled?: boolean
   /** Whether task notifications are active. Keep in sync with src/config.ts. */
   notificationsEnabled?: boolean
@@ -222,7 +222,7 @@ interface UITweaksSnapshot {
 const en = {
   nav: 'UI Tweaks',
   settingsTitle: 'UI Tweaks',
-  settingsIntro: 'Tune the conversation UI — theme and layout, plus optional features: message-flow task cards, git bar, session deletion, web search, task alerts and the /init command. Changes apply live. Code font size lives in DSH\u2019s own Appearance settings.',
+  settingsIntro: 'Tune the conversation UI — theme and layout, plus optional features: next-step suggestions, git bar, session deletion, web search, task alerts and the /init command. Changes apply live. Code font size lives in DSH\u2019s own Appearance settings.',
   sectionLayout: 'Layout',
   sectionFeatures: 'Features',
   theme: 'Theme',
@@ -305,14 +305,10 @@ const en = {
   preciseCacheHitHint: 'Rewrites the cache-hit figure in the stats line under the input box to two decimal places (e.g. 96.35%), computed from the raw cached-read / cached-write / uncached-input token buckets instead of the stock rounded integer.',
   preciseCacheHitOn: 'On',
   preciseCacheHitOff: 'Off',
-  messageFlow: 'Message-flow task cards',
-  messageFlowHint: 'Shows the todo_write task list inside the conversation message stream: pending is a dashed circle, in progress a spinner and completed a tick, and every item stays visible until the whole list is done. After the latest completed turn a next-step card is filled from the model\'s suggest_next_steps tool call and hides as soon as you reply. Off hides both and restores DSH\'s own task bar.',
+  messageFlow: 'Next-step suggestions',
+  messageFlowHint: 'After the latest normally completed turn, shows a next-step card from the model\'s suggest_next_steps tool call: this turn\'s summary, a question, and 1–4 clickable follow-up options. The card hides as soon as you reply. Off hides the card and unregisters the tool.',
   messageFlowOn: 'On',
   messageFlowOff: 'Off',
-  flowTodoTitle: 'Tasks',
-  flowTodoStatusCompleted: 'Completed',
-  flowTodoStatusInProgress: 'In progress',
-  flowTodoStatusPending: 'Pending',
   flowNextStepQuestion: 'What would you like me to do next?',
   flowNextStepClose: 'Close',
   sectionNotifications: 'Task alerts',
@@ -420,7 +416,7 @@ type LocaleKey = keyof typeof en
 const zh: Record<LocaleKey, string> = {
   nav: '界面调整',
   settingsTitle: '界面调整',
-  settingsIntro: '调整对话界面——主题与布局，以及消息流任务卡片、Git 状态栏、删除会话、网络搜索、任务提醒、/init 命令等功能开关，修改即时生效。代码字号请到 DSH 自带的「外观」设置里调整。',
+  settingsIntro: '调整对话界面——主题与布局，以及下一步提示、Git 状态栏、删除会话、网络搜索、任务提醒、/init 命令等功能开关，修改即时生效。代码字号请到 DSH 自带的「外观」设置里调整。',
   sectionLayout: '布局',
   sectionFeatures: '功能',
   theme: '主题',
@@ -503,14 +499,10 @@ const zh: Record<LocaleKey, string> = {
   preciseCacheHitHint: '把输入框下方统计条里的缓存命中百分比改写为两位小数（如 96.35%）——用原始 token 数（缓存读取 ÷ 计费输入）计算，而不是 DSH 取整后的整数。',
   preciseCacheHitOn: '开启',
   preciseCacheHitOff: '关闭',
-  messageFlow: '消息流任务卡片',
-  messageFlowHint: '开启后，在对话消息流里显示 todo_write 的任务清单：待处理是虚线圆圈、进行中是旋转圆环、已完成是圈内打勾，所有条目始终可见，全部完成后整张卡片才消失。最新一个正常结束的回合末尾会根据模型调用的 suggest_next_steps 工具生成下一步提示卡，用户回复进入下一轮后自动收起；关闭后两者都不显示，并恢复 DSH 自带的输入框任务条。',
+  messageFlow: '下一步提示',
+  messageFlowHint: '最新一个正常结束的回合末尾，根据模型调用的 suggest_next_steps 工具生成下一步提示卡：本轮摘要、一个问题，以及 1–4 个可点击的后续选项。用户回复进入下一轮后卡片自动收起；关闭后不显示卡片，并注销该工具。',
   messageFlowOn: '开启',
   messageFlowOff: '关闭',
-  flowTodoTitle: '任务',
-  flowTodoStatusCompleted: '已完成',
-  flowTodoStatusInProgress: '进行中',
-  flowTodoStatusPending: '待处理',
   flowNextStepQuestion: '接下来想让我先做什么？',
   flowNextStepClose: '关闭',
   sectionNotifications: '任务提醒',
@@ -1313,8 +1305,8 @@ export class SettingsClient {
   }
 }
 
-/** Required client services: slots (settings.section), locale, sessions (git bar, session deletion, notifier), the slash-command registry, the scope-addressed conversation face, the conversation registry (message-flow task cards), the unified session-status source, and workspace navigation. The right-sidebar tab registry (diff tab) is resolved lazily — older hosts without it still load everything else. */
-export const inject = ['slots', 'locale', 'sessions', 'commandUi', 'conversation', 'uiConversation', 'uiSession', 'uiSession:sessionStatus', 'uiWorkspace']
+/** Required client services: slots (settings.section), locale, sessions (git bar, session deletion, notifier), the slash-command registry, the scope-addressed conversation face, the unified session-status source, and workspace navigation. The right-sidebar tab registry (diff tab) is resolved lazily — older hosts without it still load everything else. */
+export const inject = ['slots', 'locale', 'sessions', 'commandUi', 'conversation', 'uiSession', 'uiSession:sessionStatus', 'uiWorkspace']
 
 /**
  * Hover/focus hint: a small ⓘ next to the field label; the hint text renders
@@ -2312,31 +2304,29 @@ export function apply(ctx: ClientContext): void {
     }
   }, 'dsh-ui-tweaks: precise cache hit')
 
-  // Message-flow task cards: a custom todo/write Chat node renders the task
-  // checklist in the conversation flow (all items stay visible until every
-  // one is completed), and a turnTail entry adds the next-step suggestion
-  // card from the model's suggest_next_steps tool call on the latest turn.
+  // Message-flow next-step card: a turnTail entry renders the suggestion card
+  // from the model's suggest_next_steps tool call on the latest turn.
   // Everything is registered only while the master switch is on; switching it
-  // off disposes the event definition and every slot entry immediately.
+  // off disposes every slot entry immediately.
   ctx.effect(() => {
-    let disposeCards: (() => void) | undefined
+    let disposeNextSteps: (() => void) | undefined
     const sync = (): void => {
       const enabled = controller.getSnapshot().value?.messageFlowEnabled === true
-      if (enabled && disposeCards === undefined) {
-        disposeCards = installMessageFlowCards(ctx)
-      } else if (!enabled && disposeCards !== undefined) {
-        disposeCards()
-        disposeCards = undefined
+      if (enabled && disposeNextSteps === undefined) {
+        disposeNextSteps = installNextStepsCard(ctx)
+      } else if (!enabled && disposeNextSteps !== undefined) {
+        disposeNextSteps()
+        disposeNextSteps = undefined
       }
     }
     sync()
     const unsubscribe = controller.subscribe(sync)
     return () => {
       unsubscribe()
-      disposeCards?.()
-      disposeCards = undefined
+      disposeNextSteps?.()
+      disposeNextSteps = undefined
     }
-  }, 'dsh-ui-tweaks: message flow task cards')
+  }, 'dsh-ui-tweaks: next-step card')
 
   // Task notifications: watch every session on the list feed and raise
   // tab-title / system-notification / chime alerts when one finishes its turn

@@ -1,15 +1,9 @@
 /**
- * dsh-ui-tweaks — message-flow task cards (browser half).
+ * dsh-ui-tweaks — message-flow next-step card (browser half).
  *
- * Everything in this module is registered only while `messageFlowEnabled` is
- * on, and torn down again when it is turned off:
+ * Registered only while `messageFlowEnabled` is on, and torn down again when
+ * it is turned off:
  *
- *  - a custom Conversation node (kind `dsh-ui-tweaks-todo-flow`) folds every
- *    durable `todo/write` snapshot and renders the task checklist right in the
- *    chat flow. Every item stays visible with its state: in-progress spinner,
- *    completed tick inside the circle, pending dashed circle. The whole card
- *    only disappears once every task is completed. While this feature is on
- *    it also shadows DSH's own `conversation-todo-dock` in the input dock.
  *  - a `conversation.chat.turnTail` entry adds the model-authored next-step
  *    card after the latest completed turn. The model calls the
  *    `suggest_next_steps` tool (registered on the host while this feature is
@@ -19,160 +13,23 @@
  *    `inputActions.setDraft(prompt)` so the prompt lands in the real
  *    composer; Enter then submits through DSH's native path. With an empty
  *    composer, Tab fills the same prompt while the card is visible.
- *
- * Both are ordinary extension points: `ctx.uiConversation.events.register`
- * plus `conversation.chat.node` for the checklist, and the public
- * `conversation.chat.turnTail` list slot for the suggestion card.
  */
 
 import { useCallback, useEffect, useMemo, useState } from 'react'
 import type { Context as ClientContext } from '@deepseek-ai/cordis'
 import type { PropsRuntime } from '@deepseek-ai/dsh-client-ui-slots'
-import type {
-  ConversationNodeDefinition,
-  ConversationViewNode,
-} from '@deepseek-ai/dsh-client-ui-conversation/client'
-import type { ChatConversationViewNode, ChatNodeViewProps, ChatSnapshot } from '@deepseek-ai/dsh-client-ui-chat/client'
+import type { ChatSnapshot } from '@deepseek-ai/dsh-client-ui-chat/client'
 // Type-only: activates the `tool.call.toolview` keyed slot this module shadows.
 import type {} from '@deepseek-ai/dsh-client-ui-tool/client'
-import type { TodoItem } from '@deepseek-ai/dsh-tool-todo/client'
-import { latestTodoFlowKey, parseFlowNextSteps, summarizeFlowTodos } from './flowcards-model.ts'
+import { parseFlowNextSteps } from './flowcards-model.ts'
 
-/** The custom Chat node kind and the two slot-registration ids. */
-export const TODO_FLOW_KIND = 'dsh-ui-tweaks-todo-flow'
 const NEXT_STEPS_ID = 'dsh-ui-tweaks-next-steps'
 /** Wire name of the host tool that carries the model's next-step payload. */
 const NEXT_STEPS_TOOL_NAME = 'suggest_next_steps'
 const FLOW_LOCALE_NS = 'ui-tweaks'
 
-/** Payload of the custom todo-flow Chat node. */
-export interface TodoFlowData {
-  readonly todos: readonly TodoItem[]
-}
-
-declare module '@deepseek-ai/dsh-client-ui-chat/client' {
-  interface ChatNodeDataMap {
-    'dsh-ui-tweaks-todo-flow': TodoFlowData
-  }
-}
-
-/**
- * Newest todo-flow node per materialized-node array. `snapshot.nodes.values()`
- * returns the same cached array until a node changes, so every todo-flow view
- * in one snapshot shares a single scan instead of each scanning every node.
- */
-const latestTodoKeyCache = new WeakMap<readonly ChatConversationViewNode[], string | null>()
-
-function latestTodoKey(snapshot: ChatSnapshot): string | undefined {
-  const nodes = snapshot.nodes.values()
-  const cached = latestTodoKeyCache.get(nodes)
-  if (cached !== undefined) return cached ?? undefined
-  const latest = latestTodoFlowKey(nodes, TODO_FLOW_KIND) ?? null
-  latestTodoKeyCache.set(nodes, latest)
-  return latest ?? undefined
-}
-
-/**
- * One durable `todo/write` snapshot = one Conversation node in the chat flow.
- * The node keeps the snapshot written by that event; the view reads the live
- * `todos` projection so the newest node always shows the current list.
- */
-export const todoFlowDefinition: ConversationNodeDefinition<TodoFlowData> = {
-  kind: TODO_FLOW_KIND,
-  target: 'chat',
-  match: event => event.type === 'todo/write' ? { id: String(event.seq), role: 'start' } : null,
-  start: (_context, match) => {
-    if (match.event.type !== 'todo/write') throw new Error('todo-flow requires todo/write')
-    return { todos: match.event.data.todos }
-  },
-  update: context => context.state,
-  buildViewNode: context => {
-    if (context.state === undefined) return null
-    const at = context.start ?? context.matches[0]
-    if (at === undefined) return null
-    return {
-      key: context.key,
-      kind: context.kind,
-      id: context.id,
-      target: 'chat',
-      anchorSeq: at.event.seq,
-      location: at.location,
-      visibility: 'visible',
-      groupTree: 'turn',
-      data: context.state,
-    } as unknown as ConversationViewNode
-  },
-}
-
 /** Locale keys this module reads from the plugin's own `ui-tweaks` namespace. */
 type FlowTranslate = (key: string) => string
-
-/** Slot props of the custom todo-flow node view. */
-type TodoFlowNodeViewProps = Omit<ChatNodeViewProps<typeof TODO_FLOW_KIND>, 't'> & { t: FlowTranslate }
-
-type TodoStatus = 'pending' | 'in_progress' | 'completed'
-
-/** Crisp 20px SVG status glyph shared by every message-flow task row. */
-function TodoStatusIcon({ status, label }: { status: TodoStatus; label: string }) {
-  return (
-    <span className={`dut-flow-todo-icon is-${status}`} role="img" aria-label={label}>
-      <svg viewBox="0 0 20 20" aria-hidden="true" focusable="false">
-        {status === 'pending' && <circle className="ring" cx="10" cy="10" r="7.6" />}
-        {status === 'in_progress' && (
-          <>
-            <circle className="track" cx="10" cy="10" r="7.6" />
-            <circle className="arc" cx="10" cy="10" r="7.6" />
-          </>
-        )}
-        {status === 'completed' && (
-          <>
-            <circle className="ring" cx="10" cy="10" r="7.6" />
-            <path className="check" d="M6.2 10.4l2.5 2.5 5-5.2" />
-          </>
-        )}
-      </svg>
-    </span>
-  )
-}
-
-/**
- * Every todo/write node stays mounted, but only the newest one mounts the
- * card: older snapshots belong to past steps and would duplicate the list.
- * The newest-node lookup itself is shared and cached per snapshot, so this
- * outer view does O(1) work after the first selector of a snapshot.
- */
-function TodoFlowNodeView(props: TodoFlowNodeViewProps) {
-  const { node, useChat } = props
-  const isNewest = useChat(snapshot => latestTodoKey(snapshot) === node.key)
-  if (!isNewest) return null
-  return <NewestTodoFlowCard {...props} />
-}
-
-/** The newest todo-flow node is the only one that subscribes to `todos`. */
-function NewestTodoFlowCard({ node, useProjection, t }: TodoFlowNodeViewProps) {
-  // Read the current projection (not only the event's frozen snapshot): when
-  // the latest todo_write changes the list, this newest node carries the
-  // current checklist.
-  const todos = useProjection('todos')
-  const summary = summarizeFlowTodos(todos ?? node.data.todos)
-  if (summary === null) return null
-  return (
-    <section className="dut-flow-todo" data-testid="dut-flow-todo" aria-label={t('flowTodoTitle')}>
-      <ul className="dut-flow-todo-list">
-        {summary.items.map(item => {
-          const status = item.status === 'completed' ? 'completed' : item.status === 'in_progress' ? 'in_progress' : 'pending'
-          const statusText = t(status === 'completed' ? 'flowTodoStatusCompleted' : status === 'in_progress' ? 'flowTodoStatusInProgress' : 'flowTodoStatusPending')
-          return (
-            <li className="dut-flow-todo-item" data-status={status} key={item.content}>
-              <TodoStatusIcon status={status} label={statusText} />
-              <span className="dut-flow-todo-content">{item.content}</span>
-            </li>
-          )
-        })}
-      </ul>
-    </section>
-  )
-}
 
 /** Slot props of the `conversation.chat.turnTail` suggestion card. */
 type NextStepsCardProps = PropsRuntime<'conversation.chat.turnTail'> & { t: FlowTranslate }
@@ -286,30 +143,18 @@ function HiddenNextStepsToolRow() {
   return null
 }
 
-/** Renders nothing: shadows DSH's input-dock TodoPanel while message-flow cards are on. */
-function HiddenNativeTodoDock() {
-  return null
-}
-
 /**
- * Register every message-flow piece for one enabling lifetime.
- * Call only while `messageFlowEnabled` is on; the returned disposer removes
- * the event definition and all slot entries (the slot injections dispose
- * their own registration callbacks).
+ * Register the next-step card and its hidden tool-row entry for one enabling
+ * lifetime. Call only while `messageFlowEnabled` is on; the returned disposer
+ * removes every slot entry and the style element.
  */
-export function installMessageFlowCards(ctx: ClientContext): () => void {
+export function installNextStepsCard(ctx: ClientContext): () => void {
   const disposers: Array<() => void> = []
   const style = document.createElement('style')
-  style.setAttribute('data-dsh-ui-tweaks', 'message-flow')
-  style.textContent = MESSAGE_FLOW_CSS
+  style.setAttribute('data-dsh-ui-tweaks', 'next-steps-card')
+  style.textContent = NEXT_STEPS_CSS
   document.head.appendChild(style)
   disposers.push(() => { style.remove() })
-  disposers.push(ctx.uiConversation.events.register(todoFlowDefinition))
-  disposers.push(ctx.slots.inject('conversation.chat.node', () => ctx.slots.register({
-    name: 'conversation.chat.node',
-    key: TODO_FLOW_KIND,
-    locale: FLOW_LOCALE_NS,
-  }, TodoFlowNodeView as never)))
   disposers.push(ctx.slots.inject('conversation.chat.turnTail', () => ctx.slots.register({
     name: 'conversation.chat.turnTail',
     id: NEXT_STEPS_ID,
@@ -321,20 +166,13 @@ export function installMessageFlowCards(ctx: ClientContext): () => void {
     key: NEXT_STEPS_TOOL_NAME,
     locale: FLOW_LOCALE_NS,
   }, HiddenNextStepsToolRow as never)))
-  disposers.push(ctx.slots.inject('conversation.input.dock', () => ctx.slots.register({
-    name: 'conversation.input.dock',
-    id: 'todo',
-    order: 0,
-    priority: -1,
-  }, HiddenNativeTodoDock as never)))
   return () => {
     for (const dispose of disposers.splice(0).reverse()) dispose()
   }
 }
 
-/** CSS for both message-flow cards, appended once per enabling lifetime. */
-export const MESSAGE_FLOW_CSS = `
-.dut-flow-todo,
+/** CSS for the next-step card, appended once per enabling lifetime. */
+export const NEXT_STEPS_CSS = `
 .dut-flow-next {
   box-sizing: border-box;
   width: 100%;
@@ -349,21 +187,6 @@ export const MESSAGE_FLOW_CSS = `
   line-height: calc(24px + var(--dsh-content-font-delta, 0px));
   box-shadow: 0 1px 2px rgba(16, 24, 40, 0.03);
 }
-.dut-flow-todo { padding: 12px 18px; }
-.dut-flow-todo-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 6px; }
-.dut-flow-todo-item { display: flex; align-items: center; gap: 12px; min-width: 0; }
-.dut-flow-todo-icon { flex: none; width: 20px; height: 20px; display: inline-flex; align-items: center; justify-content: center; }
-.dut-flow-todo-icon svg { display: block; width: 20px; height: 20px; overflow: visible; }
-.dut-flow-todo-icon circle { fill: none; }
-.dut-flow-todo-icon.is-pending .ring { stroke: var(--dsw-alias-label-tertiary); stroke-width: 1.5; stroke-dasharray: 2.2 3.1; stroke-linecap: round; }
-.dut-flow-todo-icon.is-in_progress .track { stroke: color-mix(in srgb, var(--dsw-alias-label-tertiary) 22%, transparent); stroke-width: 1.8; }
-.dut-flow-todo-icon.is-in_progress .arc { stroke: var(--dsw-alias-label-secondary); stroke-width: 1.8; stroke-linecap: round; stroke-dasharray: 15 50; }
-.dut-flow-todo-icon.is-in_progress svg { animation: dut-flow-todo-spin 1.1s linear infinite; transform-origin: 50% 50%; }
-.dut-flow-todo-icon.is-completed .ring { stroke: var(--dsw-alias-label-tertiary); stroke-width: 1.5; }
-.dut-flow-todo-icon.is-completed .check { fill: none; stroke: var(--dsw-alias-label-primary); stroke-width: 1.9; stroke-linecap: round; stroke-linejoin: round; }
-.dut-flow-todo-content { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-@keyframes dut-flow-todo-spin { to { transform: rotate(360deg); } }
-@media (prefers-reduced-motion: reduce) { .dut-flow-todo-icon.is-in_progress svg { animation-duration: 2.4s; } }
 .dut-flow-next { position: relative; padding-right: 48px; }
 .dut-flow-next-close { position: absolute; top: 14px; right: 14px; display: grid; place-items: center; width: 24px; height: 24px; padding: 0; border: none; border-radius: 6px; background: transparent; color: var(--dsw-alias-label-tertiary); cursor: pointer; }
 .dut-flow-next-close:hover { background: var(--dsw-alias-bg-hover, rgba(0,0,0,.05)); color: var(--dsw-alias-label-primary); }

@@ -1,6 +1,6 @@
 {
   "name": "dsh-ui-tweaks",
-  "version": "0.32.1",
+  "version": "0.33.0",
   "description": "DeepSeek Harness(DSH) 插件：在设置面板中实时调整对话界面——主题皮肤、GitBar 分支胶囊、删除会话、任务提醒、网络搜索与 /init 命令。",
   "keywords": [
     "dsh",
@@ -103,7 +103,6 @@
     "@deepseek-ai/dsh-settings": "^0.4.0-alpha.1",
     "@deepseek-ai/dsh-storage-domain": "^0.4.0-alpha.1",
     "@deepseek-ai/dsh-token-meter": "^0.4.0-alpha.1",
-    "@deepseek-ai/dsh-tool-todo": "^0.4.0-alpha.1",
     "@deepseek-ai/dsh-tools": "^0.4.0-alpha.1",
     "@deepseek-ai/dsh-workspace": "^0.4.0-alpha.1",
     "@deepseek-ai/schemastery": "^3.20.2-alpha.3",
@@ -139,7 +138,6 @@
     "@deepseek-ai/dsh-settings": "0.4.0-alpha.1",
     "@deepseek-ai/dsh-storage-domain": "0.4.0-alpha.1",
     "@deepseek-ai/dsh-token-meter": "0.4.0-alpha.1",
-    "@deepseek-ai/dsh-tool-todo": "0.4.0-alpha.1",
     "@deepseek-ai/dsh-tools": "0.4.0-alpha.1",
     "@deepseek-ai/dsh-workspace": "0.4.0-alpha.1",
     "@deepseek-ai/schemastery": "3.20.2-alpha.3",
