@@ -95,6 +95,13 @@ export interface UITweaksConfig {
    */
   preciseCacheHitEnabled?: boolean
   /**
+   * Whether message-flow task cards are shown: the todo_write task list is
+   * rendered inside the conversation flow (every item stays visible until the
+   * whole list is completed), and a next-step suggestion card appears after
+   * the latest completed turn. Off by default; users turn it on in Settings.
+   */
+  messageFlowEnabled?: boolean
+  /**
    * Master switch for task notifications: browser-side alerts (tab-title
    * flash, system notification, chime) raised when a session finishes its
    * turn or starts waiting on the user. Off by default; users turn it on in
@@ -196,6 +203,9 @@ export const DEFAULT_INIT_COMMAND_ENABLED = false
 /** The precise cache-hit readout defaults to off; users turn it on in Settings. */
 export const DEFAULT_PRECISE_CACHE_HIT_ENABLED = false
 
+/** Message-flow task cards default to off; users turn it on in Settings. */
+export const DEFAULT_MESSAGE_FLOW_ENABLED = false
+
 /** Task notifications default to off; users turn them on in Settings. */
 export const DEFAULT_NOTIFICATIONS_ENABLED = false
 
@@ -230,6 +240,7 @@ export const Config = z.object({
   archiveManagerEnabled: z.boolean().volatile(),
   initCommandEnabled: z.boolean().default(DEFAULT_INIT_COMMAND_ENABLED).volatile(),
   preciseCacheHitEnabled: z.boolean().default(DEFAULT_PRECISE_CACHE_HIT_ENABLED).volatile(),
+  messageFlowEnabled: z.boolean().default(DEFAULT_MESSAGE_FLOW_ENABLED).volatile(),
   notificationsEnabled: z.boolean().default(DEFAULT_NOTIFICATIONS_ENABLED).volatile(),
   notifyOnlyWhenHidden: z.boolean().default(DEFAULT_NOTIFY_ONLY_WHEN_HIDDEN).volatile(),
   notifyOnComplete: z.boolean().default(DEFAULT_NOTIFY_ON_COMPLETE).volatile(),
@@ -263,6 +274,8 @@ export interface ResolvedUITweaksConfig {
   initCommandEnabled: boolean
   /** Whether the stats line's cache-hit figure keeps two decimals. */
   preciseCacheHitEnabled: boolean
+  /** Whether message-flow task cards and next-step prompts are shown. */
+  messageFlowEnabled: boolean
   /** Whether task notifications (title flash / system notification / chime) are active. */
   notificationsEnabled: boolean
   /** Stay quiet while the page is visible and focused. */
@@ -292,6 +305,7 @@ export function resolveConfig(config: UITweaksConfig = {}): ResolvedUITweaksConf
   const sessionDeleteEnabled = config.sessionDeleteEnabled ?? config.archiveManagerEnabled ?? DEFAULT_SESSION_DELETE_ENABLED
   const initCommandEnabled = config.initCommandEnabled ?? DEFAULT_INIT_COMMAND_ENABLED
   const preciseCacheHitEnabled = config.preciseCacheHitEnabled ?? DEFAULT_PRECISE_CACHE_HIT_ENABLED
+  const messageFlowEnabled = config.messageFlowEnabled ?? DEFAULT_MESSAGE_FLOW_ENABLED
   const notificationsEnabled = config.notificationsEnabled ?? DEFAULT_NOTIFICATIONS_ENABLED
   const notifyOnlyWhenHidden = config.notifyOnlyWhenHidden ?? DEFAULT_NOTIFY_ONLY_WHEN_HIDDEN
   const notifyOnComplete = config.notifyOnComplete ?? DEFAULT_NOTIFY_ON_COMPLETE
@@ -299,7 +313,7 @@ export function resolveConfig(config: UITweaksConfig = {}): ResolvedUITweaksConf
   const notifyTitleFlash = config.notifyTitleFlash ?? DEFAULT_NOTIFY_TITLE_FLASH
   const notifySystemNotification = config.notifySystemNotification ?? DEFAULT_NOTIFY_SYSTEM_NOTIFICATION
   const notifySound = config.notifySound ?? DEFAULT_NOTIFY_SOUND
-  const resolved: ResolvedUITweaksConfig = { themeStyle, particleColor, glowColorCustom, glowStrength, searchEnabled, searchEngine, bingMarket, gitBarEnabled, sessionDeleteEnabled, initCommandEnabled, preciseCacheHitEnabled, notificationsEnabled, notifyOnlyWhenHidden, notifyOnComplete, notifyOnInteraction, notifyTitleFlash, notifySystemNotification, notifySound }
+  const resolved: ResolvedUITweaksConfig = { themeStyle, particleColor, glowColorCustom, glowStrength, searchEnabled, searchEngine, bingMarket, gitBarEnabled, sessionDeleteEnabled, initCommandEnabled, preciseCacheHitEnabled, messageFlowEnabled, notificationsEnabled, notifyOnlyWhenHidden, notifyOnComplete, notifyOnInteraction, notifyTitleFlash, notifySystemNotification, notifySound }
   return resolved
 }
 

@@ -4,7 +4,7 @@
 
 > **Version**: **v0.31.0**, requires **DSH v0.4.0-alpha.1** (`engines.dsh: ^0.4.0-alpha.1`). Host `@deepseek-ai/dsh-*` peer dependencies are `^0.4.0-alpha.1`, with `@deepseek-ai/cordis ^4.2.2-alpha.3`, `@deepseek-ai/schemastery ^3.20.2-alpha.3`, React / React DOM peers `^19.3.1`, and a single runtime dependency on `yaml 2.9.0` (dev dependencies are aligned to the same DSH / cordis / schemastery versions). v0.31.0 no longer supports DSH 0.3.x — stay on v0.30.0 (DSH 0.3.0-rc.4) for older hosts, or v0.25.x for DSH 0.2.x.
 
-A [DeepSeek Harness](https://deepseek-harness.github.io/deepseek-harness/) (DSH) plugin that live-tunes the conversation UI from the Settings panel: **theme skins** (default / Soft glow with 8 colours), **GitBar** (branch chip in the session header plus a code-diff tab in the right sidebar), a **two-decimal cache-hit figure**, and three independently toggleable modules — **Delete session**, **Web search**, **Task alerts** — plus the **`/init`** slash command.
+A [DeepSeek Harness](https://deepseek-harness.github.io/deepseek-harness/) (DSH) plugin that live-tunes the conversation UI from the Settings panel: **theme skins** (default / Soft glow with 8 colours), **message-flow task cards**, **GitBar** (branch chip in the session header plus a code-diff tab in the right sidebar), a **two-decimal cache-hit figure**, and three independently toggleable modules — **Delete session**, **Web search**, **Task alerts** — plus the **`/init`** slash command.
 
 Every change applies **live** — no page reload needed.
 
@@ -26,6 +26,7 @@ Every change applies **live** — no page reload needed.
 
 ### Interaction and tools
 
+- **Message-flow task cards** (off by default) — when on, `todo_write`'s `todo/write` events render as a task checklist **inside the conversation message stream**: an in-progress item has a spinning circle, a completed item a tick inside its circle, and a pending item a dashed circle; every item stays visible, and the whole card only disappears after all tasks are completed. It also hides DSH's own TodoPanel above the composer. After the latest normally completed turn, a next-step card reads the `suggest_next_steps` tool call the model made in that turn — the summary, question and options for this turn. Once the user sends a new message, the old card hides. The tool is registered only while the switch is on and its tool row is hidden. Clicking an option calls `inputActions.setDraft()` to put its request in the composer (Enter sends); with an empty focused composer, Tab fills the first option. Options follow the actual turn content — no hard-coded "View project structure" / "Check recent commits". Switching the toggle off removes every registration immediately. Implemented in `src/client/flowcards.tsx`, `src/next-steps-tool.ts`.
 - **GitBar** (off by default) — the standard pair for git-repo sessions: a **branch chip** in the session header, plus a **code diff** tab in the native right sidebar (next to Files). Uncommitted changes put a dot on both the chip and the diff tab.
   - **Branch chip** — beside the session title, showing the current branch. It opens a downward branch panel (local / remote lists, `git switch` on click, a new-branch field, plus rename and delete). A **pull** button sits beside the current branch in the panel header (`git pull --ff-only` — fast-forward only: a diverged branch aborts with git's own error instead of silently merging; hidden when the branch has no upstream).
   - **Commit graph** — the panel's "Graph" entry opens a dialog: the latest 150 commits (`git log --date-order --all`) are laid out into lanes and rendered as a colored SVG fork/merge graph — dots are commits, curves are forks/merges, each branch line keeps its own color and merge arcs adopt the color of the lane they join; rows highlight on hover, refresh in the header. The neighbouring **Tag** manager creates / pushes / deletes tags (deletion needs a second click).
@@ -67,6 +68,7 @@ The same values can be hand-edited. `settings.yaml` was retired in DSH 0.1.7; co
     themeStyle: particles         # defaults to default (DSH's stock look, always restorable); particles is the Soft glow skin
     particleColor: mint           # glow colour: mint/electric/violet/sky/amber/coral/rose/silver (default mint)
     preciseCacheHitEnabled: true  # defaults to false; two-decimal cache-hit figure
+    messageFlowEnabled: true      # defaults to false; message-flow task cards + next-step prompt
     searchEnabled: true           # defaults to false; takes over web_search and shows the Web search page
     searchEngine: exa             # defaults to bing; bing/ddg/exa/tavily/keenable/perplexity/deepseek
     bingMarket: zh-CN             # defaults to zh-CN; only applies to Bing

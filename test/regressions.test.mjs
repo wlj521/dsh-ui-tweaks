@@ -13,6 +13,7 @@ import { GitBackend, parseNumstat, parseStatusHeader, parseStatusPorcelainZ } fr
 import { loadPatchDocument, updatePatchDocument } from '../lib/patch-file.js'
 import { RouteFailure, describeFailure } from '../lib/web.js'
 import { layoutDiffRows, visibleDiffRange } from '../src/client/diffwindow.ts'
+import { parseFlowNextSteps, summarizeFlowTodos } from '../src/client/flowcards-model.ts'
 import { turnOutcomeProjectionDefinition } from '../lib/turn-outcome.js'
 import { Config, resolveConfig, withLegacySessionDeleteFlag } from '../lib/config.js'
 
@@ -45,6 +46,53 @@ test('legacy mcpManagerEnabled is accepted by Config but no longer resolved or s
   const resolved = resolveConfig({ mcpManagerEnabled: true })
   assert.equal('mcpManagerEnabled' in resolved, false)
   assert.equal(resolved.gitBarEnabled, false)
+})
+
+test('message-flow task cards switch defaults off and resolves both ways', () => {
+  assert.equal(resolveConfig({}).messageFlowEnabled, false)
+  assert.equal(resolveConfig({ messageFlowEnabled: true }).messageFlowEnabled, true)
+  assert.equal(Config({}).messageFlowEnabled.get(), false)
+  assert.equal(Config({ messageFlowEnabled: true }).messageFlowEnabled.get(), true)
+})
+
+test('message-flow todo summary keeps every item visible until the whole list is completed', () => {
+  const summary = summarizeFlowTodos([
+    { content: '已完成项', status: 'completed' },
+    { content: '正在做', status: 'in_progress' },
+    { content: '还没做', status: 'pending' },
+    { content: '另一个已完成项', status: 'completed' },
+  ])
+  assert.deepEqual(summary?.items.map(item => item.content), ['已完成项', '正在做', '还没做', '另一个已完成项'])
+  assert.equal(summary?.completed, 2)
+  assert.equal(summary?.inProgress, 1)
+  assert.equal(summary?.pending, 1)
+  assert.equal(summary?.total, 4)
+  assert.equal(summarizeFlowTodos([{ content: 'done', status: 'completed' }]), null)
+  assert.equal(summarizeFlowTodos([]), null)
+  assert.equal(summarizeFlowTodos(null), null)
+  assert.equal(summarizeFlowTodos(undefined), null)
+})
+
+test('message-flow next steps come from the model-authored suggest_next_steps tool call', () => {
+  const raw = JSON.stringify({
+    summary: '已核对三个文件，问题已定位。',
+    question: '接下来想让我做什么？',
+    options: [
+      { label: '修复这个问题', prompt: '请按刚才的发现修复这个问题。' },
+      { label: '先看测试', prompt: '请看一下相关测试。' },
+    ],
+  })
+  const parsed = parseFlowNextSteps(raw)
+  assert.deepEqual(parsed?.options, [
+    { label: '修复这个问题', prompt: '请按刚才的发现修复这个问题。' },
+    { label: '先看测试', prompt: '请看一下相关测试。' },
+  ])
+  assert.equal(parsed?.summary, '已核对三个文件，问题已定位。')
+  assert.equal(parsed?.question, '接下来想让我做什么？')
+  assert.equal(parseFlowNextSteps(null), null)
+  assert.equal(parseFlowNextSteps(''), null)
+  assert.equal(parseFlowNextSteps('not json'), null)
+  assert.equal(parseFlowNextSteps('{"summary":"x","options":[]}'), null)
 })
 
 test('turn outcome projection validates its state instead of trusting it', () => {
