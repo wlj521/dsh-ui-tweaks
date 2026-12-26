@@ -44,14 +44,25 @@ export async function withFileLock<T>(path: string, task: () => Promise<T>): Pro
   return run
 }
 
+/** Options for {@link writeFileAtomic}. */
+export interface WriteFileOptions {
+  /** Permission bits the replacement file must carry (e.g. `0o600` for credentials). */
+  readonly mode?: number
+}
+
 /**
  * Write `text` to `path` via a uniquely-named temp file + rename.
- * The temp file is removed when the rename fails.
+ * The temp file is removed when the rename fails. When `options.mode` is set
+ * the temp file is created with those permission bits, so replacing a
+ * restricted file (such as the credentials center) never widens its access.
  */
-export async function writeFileAtomic(path: string, text: string): Promise<void> {
+export async function writeFileAtomic(path: string, text: string, options: WriteFileOptions = {}): Promise<void> {
   const tmp = `${path}.${process.pid}.${Date.now().toString(36)}.${Math.random().toString(36).slice(2, 8)}.tmp`
   try {
-    await writeFile(tmp, text, 'utf8')
+    await writeFile(tmp, text, {
+      encoding: 'utf8',
+      ...(options.mode === undefined ? {} : { mode: options.mode }),
+    })
     await rename(tmp, path)
   } catch (error) {
     await rm(tmp, { force: true }).catch(() => undefined)

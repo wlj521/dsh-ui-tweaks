@@ -133,10 +133,14 @@ function uniqueSources(sources: SearchSource[], limit: number): SearchSource[] {
 
 /** Run with an extra timeout layered onto the caller's abort signal. */
 async function withTimeout<T>(ms: number, signal: AbortSignal | undefined, run: (effSignal: AbortSignal) => Promise<T>): Promise<T> {
+  // An already-aborted caller must not open a fresh engine request: a listener
+  // added to an aborted signal never fires, so the inner controller would stay
+  // live and the engine would run to its own timeout.
+  signal?.throwIfAborted()
   const controller = new AbortController()
   const timer = setTimeout(() => controller.abort(), ms)
-  const onAbort = () => controller.abort()
-  signal?.addEventListener('abort', onAbort)
+  const onAbort = (): void => { controller.abort(signal?.reason) }
+  signal?.addEventListener('abort', onAbort, { once: true })
   try {
     return await run(controller.signal)
   } finally {
@@ -163,10 +167,11 @@ async function delay(ms: number, signal?: AbortSignal): Promise<void> {
 }
 
 async function fetchHtml(url: string, signal?: AbortSignal): Promise<string> {
+  signal?.throwIfAborted()
   const controller = new AbortController()
   const timer = setTimeout(() => controller.abort(), FETCH_TIMEOUT_MS)
-  const onAbort = () => controller.abort()
-  signal?.addEventListener('abort', onAbort)
+  const onAbort = (): void => { controller.abort(signal?.reason) }
+  signal?.addEventListener('abort', onAbort, { once: true })
   try {
     let response: Response
     try {
@@ -563,6 +568,36 @@ export async function searchDeepSeekOfficial(
   })
 }
 
+type EngineCall = (query: string, maxResults: number, options: SearchOptions, signal?: AbortSignal) => Promise<SearchResult>
+
+const ENGINE_CALLS: Record<SearchEngineId, EngineCall> = {
+  bing: (q, n, o, s) => searchBing(q, n, { bingMarket: o.bingMarket }, s),
+  ddg: (q, n, _o, s) => searchDdgLite(q, n, s),
+  exa: (q, n, o, s) => searchExa(q, n, o, s),
+  tavily: (q, n, o, s) => searchTavily(q, n, o, s),
+  keenable: (q, n, o, s) => searchKeenable(q, n, o, s),
+  perplexity: (q, n, o, s) => searchPerplexity(q, n, o, s),
+  deepseek: (q, n, o, s) => searchDeepSeekOfficial(q, n, o, s),
+}
+
+/**
+ * Run one specific engine with no fallback. Used by the settings "test engine"
+ * action so a broken key on the selected engine cannot be masked by the chain
+ * silently succeeding on another engine.
+ */
+export async function searchWithEngine(
+  engine: SearchEngineId,
+  query: string,
+  maxResults: number,
+  options: SearchOptions = {},
+  signal?: AbortSignal,
+): Promise<SearchResult> {
+  signal?.throwIfAborted()
+  const call = ENGINE_CALLS[engine]
+  if (call === undefined) throw new Error(`unsupported search engine: ${String(engine)}`)
+  return call(query, maxResults, options, signal)
+}
+
 const CACHE_MAX_ENTRIES = 50
 const CACHE_TTL_MS = 5 * 60 * 1000
 const cache = new Map<string, { value: SearchResult; expiresAt: number }>()
@@ -599,9 +634,9 @@ export interface SearchProviderOptions {
   readConfig(): SearchProviderConfig
   /** Resolves engine keys from the credentials center, then the environment. */
   resolveApiKey?: CredentialResolver
+  /** Total fallback-chain budget; defaults to {@link SEARCH_BUDGET_MS}. */
+  budgetMs?: number | undefined
 }
-
-type EngineCall = (query: string, maxResults: number, options: SearchOptions, signal?: AbortSignal) => Promise<SearchResult>
 
 /**
  * Build the provider registered into `ctx.web`. The preferred engine comes
@@ -613,15 +648,6 @@ export function createSearchProvider(options: SearchProviderOptions): {
   available(): boolean
   search(request: { query: string; maxResults?: number }, signal?: AbortSignal): Promise<SearchResult>
 } {
-  const engines: Record<SearchEngineId, EngineCall> = {
-    bing: (q, n, o, s) => searchBing(q, n, { bingMarket: o.bingMarket }, s),
-    ddg: (q, n, _o, s) => searchDdgLite(q, n, s),
-    exa: (q, n, o, s) => searchExa(q, n, o, s),
-    tavily: (q, n, o, s) => searchTavily(q, n, o, s),
-    keenable: (q, n, o, s) => searchKeenable(q, n, o, s),
-    perplexity: (q, n, o, s) => searchPerplexity(q, n, o, s),
-    deepseek: (q, n, o, s) => searchDeepSeekOfficial(q, n, o, s),
-  }
   return {
     id: SEARCH_PROVIDER_ID,
     available(): boolean {
@@ -636,6 +662,7 @@ export function createSearchProvider(options: SearchProviderOptions): {
       if (typeof request?.query !== 'string' || request.query.trim().length === 0) {
         throw new Error('query is required')
       }
+      signal?.throwIfAborted()
       const query = request.query.trim()
       const maxResults = Math.min(Math.max(request.maxResults ?? 5, 1), 10)
       const config = options.readConfig()
@@ -652,23 +679,29 @@ export function createSearchProvider(options: SearchProviderOptions): {
       if (hit) return hit
 
       // One total budget for the whole chain (see SEARCH_BUDGET_MS).
+      const budgetMs = options.budgetMs ?? SEARCH_BUDGET_MS
       const budget = new AbortController()
-      const onCallerAbort = (): void => budget.abort()
-      signal?.addEventListener('abort', onCallerAbort)
-      const budgetTimer = setTimeout(() => budget.abort(), SEARCH_BUDGET_MS)
+      const onCallerAbort = (): void => { budget.abort(signal?.reason) }
+      signal?.addEventListener('abort', onCallerAbort, { once: true })
+      const budgetTimer = setTimeout(() => { budget.abort() }, budgetMs)
       const chainSignal = budget.signal
       let lastError: unknown
       try {
         for (const engine of chain) {
+          if (chainSignal.aborted) break
           // Engines without a keyless fallback are skipped before any request
           // when their key is missing, so the chain moves on without noise.
           const requiredKey = REQUIRED_API_KEYS[engine]
           if (requiredKey !== undefined && options.resolveApiKey !== undefined) {
             const key = await options.resolveApiKey(requiredKey)
+            if (chainSignal.aborted) break
             if (!key) continue
           }
           try {
-            const result = await engines[engine](query, maxResults, searchOptions, chainSignal)
+            const result = await ENGINE_CALLS[engine](query, maxResults, searchOptions, chainSignal)
+            // A cancellation or budget expiry while the request was in flight
+            // must win over a late success: never fall through or return it.
+            if (chainSignal.aborted) break
             if (result.sources.length > 0) {
               // Cached WITH the engine that produced it, so a hit still reports
               // which engine answered (a fallback note used to vanish on hit).
@@ -684,16 +717,17 @@ export function createSearchProvider(options: SearchProviderOptions): {
             lastError = new Error(`engine "${engine}" returned 0 results`)
           } catch (error) {
             lastError = error
+            if (chainSignal.aborted) break
           }
         }
-        throw lastError ?? new Error('all search engines failed')
-      } catch (error) {
-        // Only the total budget (not a caller cancel, not an engine failure)
-        // gets the summary message.
-        if (signal?.aborted !== true && chainSignal.aborted) {
-          throw new Error(`web search gave up after ${Math.round(SEARCH_BUDGET_MS / 1000)}s (engines tried: ${chain.join(', ')})`)
+        // Caller cancellation keeps its own abort reason; only the total
+        // budget turns into the "gave up" summary.
+        signal?.throwIfAborted()
+        if (chainSignal.aborted) {
+          const budgetLabel = budgetMs >= 1000 ? `${budgetMs / 1000}s` : `${budgetMs}ms`
+          throw new Error(`web search gave up after ${budgetLabel} (engines tried: ${chain.join(', ')})`)
         }
-        throw error
+        throw lastError ?? new Error('all search engines failed')
       } finally {
         clearTimeout(budgetTimer)
         signal?.removeEventListener('abort', onCallerAbort)

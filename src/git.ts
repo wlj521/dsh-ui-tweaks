@@ -17,7 +17,7 @@
 import { execFile } from 'node:child_process'
 import { existsSync } from 'node:fs'
 import { open, readFile, stat } from 'node:fs/promises'
-import { resolve, sep } from 'node:path'
+import { basename, resolve, sep } from 'node:path'
 import type { Context } from '@deepseek-ai/cordis'
 import { RouteFailure } from './web.ts'
 
@@ -453,45 +453,110 @@ export class GitBackend {
     return undefined
   }
 
-  /**
-   * Resolve a workspace title (the hero/new-session screen has no real session
-   * yet, only the picked workspace) to its directory. Matches the display
-   * title exactly first, then a basename suffix — titles may duplicate, so an
-   * exact hit always wins. Optional-service read like resolveCwd.
-   */
-  resolveWorkspaceCwd(name: string | undefined): string | undefined {
-    if (name === undefined || name === '') return undefined
+  /** Structural face of the workspace registry (options door, like sessions). */
+  private workspaceRegistry():
+    | {
+        list?: () => Array<{ id?: string; title?: string; defaultEnvironmentId?: string }>
+        environments?: { mainDirectory?: (environmentId: string) => string }
+      }
+    | undefined {
     // The Host service is `workspaceRegistry` (the browser-side one is named
     // `workspaces`, which a Host plugin can never resolve). Since workspace
     // storage domain v3 a workspace no longer carries its directory: the
     // directory is the main resource of the environment its
     // `defaultEnvironmentId` names. Same seam `SessionDeleteBackend` reads.
-    const registry = this.ctx.get('workspaceRegistry') as {
-      list?: () => Array<{ title?: string; defaultEnvironmentId?: string }>
-      environments?: { mainDirectory?: (environmentId: string) => string }
-    } | undefined
-    const list = registry?.list?.() ?? []
-    const directoryOf = (workspace: { defaultEnvironmentId?: string }): string | undefined => {
-      if (typeof workspace.defaultEnvironmentId !== 'string' || workspace.defaultEnvironmentId === '') return undefined
-      try {
-        const directory = registry?.environments?.mainDirectory?.(workspace.defaultEnvironmentId)
-        return typeof directory === 'string' && directory !== '' ? directory : undefined
-      } catch {
-        // An unreadable environment must not take the whole GitBar request down.
-        return undefined
-      }
+    return this.ctx.get('workspaceRegistry') as
+      | {
+          list?: () => Array<{ id?: string; title?: string; defaultEnvironmentId?: string }>
+          environments?: { mainDirectory?: (environmentId: string) => string }
+        }
+      | undefined
+  }
+
+  /** Main directory of a workspace's default environment (normalized), or undefined when unreadable. */
+  private workspaceDirectory(workspace: { defaultEnvironmentId?: string }): string | undefined {
+    if (typeof workspace.defaultEnvironmentId !== 'string' || workspace.defaultEnvironmentId === '') return undefined
+    try {
+      const directory = this.workspaceRegistry()?.environments?.mainDirectory?.(workspace.defaultEnvironmentId)
+      return typeof directory === 'string' && directory !== '' ? resolve(directory) : undefined
+    } catch {
+      // An unreadable environment must not take the whole GitBar request down.
+      return undefined
     }
-    const candidates = list.map(workspace => ({ title: workspace.title, directory: directoryOf(workspace) }))
-    const byTitle = candidates.find(workspace => workspace.title === name)
-    const byBase = candidates.find(workspace => workspace.directory?.endsWith(`${sep}${name}`) === true)
-    const cwd = byTitle?.directory ?? byBase?.directory
+  }
+
+  /**
+   * Resolve one workspace by its stable id. Titles and basenames may repeat,
+   * but the id identifies exactly one workspace, so the hero/new-session chip
+   * uses this instead of guessing from a display title.
+   */
+  resolveWorkspaceCwdById(id: string | undefined): string | undefined {
+    if (id === undefined || id === '') return undefined
+    const workspace = this.workspaceRegistry()?.list?.().find(candidate => candidate.id === id)
+    if (workspace === undefined) return undefined
+    const cwd = this.workspaceDirectory(workspace)
     if (typeof cwd === 'string' && cwd !== '' && existsSync(cwd)) return cwd
     return undefined
   }
 
-  /** Resolve either target form to a cwd (session id first, then workspace title). */
-  resolveTargetCwd(target: { session?: string | undefined; ws?: string | undefined }): string | undefined {
-    return this.resolveCwd(target.session) ?? this.resolveWorkspaceCwd(target.ws)
+  /**
+   * Whether a workspace with this stable id is registered, even when its main
+   * directory is not readable. An unknown id can never become resolvable and
+   * must not be reported as the transient startup race.
+   */
+  hasWorkspaceId(id: string | undefined): boolean {
+    if (id === undefined || id === '') return false
+    return this.workspaceRegistry()?.list?.().some(candidate => candidate.id === id) === true
+  }
+
+  /**
+   * Resolve a workspace title (legacy hero targets without an id) to its
+   * directory. Matches the display title exactly first, then the basename.
+   * Duplicate titles/basenames that point at different directories are refused
+   * as ambiguous instead of silently picking the first one; alternate spellings
+   * of the same directory (separators, dot segments, Windows casing) are not
+   * ambiguous. Optional-service read like resolveCwd.
+   */
+  resolveWorkspaceCwd(name: string | undefined): string | undefined {
+    if (name === undefined || name === '') return undefined
+    const candidates = (this.workspaceRegistry()?.list?.() ?? []).map(workspace => {
+      const directory = this.workspaceDirectory(workspace)
+      return {
+        title: workspace.title,
+        directory,
+        key: directory === undefined ? undefined : canonicalWorkspaceDirectory(directory),
+      }
+    })
+    // Only one distinct, known directory may match; an unresolved environment
+    // alongside a usable one is still ambiguous.
+    const uniqueDirectory = (matches: typeof candidates): string | undefined => {
+      const first = matches[0]
+      if (first === undefined || first.directory === undefined || first.key === undefined) return undefined
+      return matches.every(match => match.key === first.key) ? first.directory : undefined
+    }
+    const titleMatches = candidates.filter(workspace => workspace.title === name)
+    const matches = titleMatches.length > 0
+      ? titleMatches
+      : candidates.filter(workspace => workspace.directory !== undefined && workspaceBasenameMatches(workspace.directory, name))
+    const cwd = uniqueDirectory(matches)
+    return cwd !== undefined && existsSync(cwd) ? cwd : undefined
+  }
+
+  /**
+   * Resolve either target form to a cwd: session id first, then workspace id,
+   * then the legacy workspace title.
+   */
+  resolveTargetCwd(target: {
+    session?: string | undefined
+    ws?: string | undefined
+    wsId?: string | undefined
+  }): string | undefined {
+    const bySession = this.resolveCwd(target.session)
+    if (bySession !== undefined) return bySession
+    // A supplied workspace id is authoritative: never fall back to a title that
+    // could name a different workspace with the same display name.
+    if (target.wsId !== undefined && target.wsId !== '') return this.resolveWorkspaceCwdById(target.wsId)
+    return this.resolveWorkspaceCwd(target.ws)
   }
 
   /** Short-lived snapshot cache: the header chip, the diff tab and an open
@@ -876,8 +941,11 @@ export class GitBackend {
     if (!isValidTagName(name)) throw inputError('invalid tag name')
     const message = opts.message?.trim() ?? ''
     const ref = opts.ref?.trim() ?? ''
+    if (ref !== '' && !isValidTagRef(ref)) throw inputError('invalid tag ref')
     const args = message !== '' ? ['tag', '-a', name, '-m', message] : ['tag', name]
-    if (ref !== '') args.push(ref)
+    // `--` ends option parsing even if a future validation rule lets a
+    // revision-like string through.
+    if (ref !== '') args.push('--', ref)
     await runGit(cwd, args, { signal: opts.signal })
   }
 
@@ -887,10 +955,12 @@ export class GitBackend {
     await runGit(cwd, ['tag', '-d', name], { signal })
   }
 
-  /** Push one tag to `origin` — git never ships tags with a plain push. */
+  /** Push one tag to the preferred remote — git never ships tags with a plain push. */
   async pushTag(cwd: string, name: string, signal?: AbortSignal): Promise<void> {
     if (!isValidTagName(name)) throw inputError('invalid tag name')
-    await runGit(cwd, ['push', await this.preferredRemote(cwd, signal), name], { signal })
+    const remote = await this.preferredRemote(cwd, signal)
+    if (!isSafeRemoteName(remote)) throw inputError('invalid remote name')
+    await runGit(cwd, ['push', remote, name], { signal })
   }
 
   /**
@@ -943,14 +1013,16 @@ export class GitBackend {
       if (branch !== '') {
         const { stdout } = await runGit(cwd, ['config', '--get', `branch.${branch}.remote`], { signal })
         const remote = stdout.trim()
-        if (remote !== '' && remote !== '.') return remote
+        // A hand-edited config may hold anything. Never let a value that git
+        // would parse as an option (or that cannot name a remote) through.
+        if (remote !== '.' && isSafeRemoteName(remote)) return remote
       }
     } catch {
       // No branch / no config entry: fall through to the remote list.
     }
     try {
       const { stdout } = await runGit(cwd, ['remote'], { signal })
-      const remotes = stdout.split('\n').map(line => line.trim()).filter(line => line !== '')
+      const remotes = stdout.split('\n').map(line => line.trim()).filter(isSafeRemoteName)
       if (remotes.includes('origin')) return 'origin'
       if (remotes.length === 1 && remotes[0] !== undefined) return remotes[0]
     } catch {
@@ -979,6 +1051,7 @@ export class GitBackend {
       await runGit(cwd, ['push'], { signal })
     } else {
       const remote = await this.preferredRemote(cwd, signal)
+      if (!isSafeRemoteName(remote)) throw inputError('invalid remote name')
       await runGit(cwd, ['push', '-u', remote, branch], { signal })
     }
   }
@@ -1029,6 +1102,7 @@ export class GitBackend {
     }
     if (pushRemote) {
       const remote = await this.preferredRemote(cwd, signal)
+      if (!isSafeRemoteName(remote)) throw inputError('invalid remote name')
       await runGit(cwd, ['push', '-u', remote, name], { signal })
     }
   }
@@ -1036,6 +1110,18 @@ export class GitBackend {
 
 function isAbortError(error: unknown): boolean {
   return error !== null && typeof error === 'object' && 'aborted' in error && (error as { aborted?: unknown }).aborted === true
+}
+
+/** Canonical absolute form used to compare workspace directories; Windows paths are case-folded. */
+function canonicalWorkspaceDirectory(directory: string): string {
+  const absolute = resolve(directory)
+  return process.platform === 'win32' ? absolute.toLowerCase() : absolute
+}
+
+/** Last path segment without assuming the platform's separator in the stored value. */
+function workspaceBasenameMatches(directory: string, name: string): boolean {
+  const base = basename(directory)
+  return process.platform === 'win32' ? base.toLowerCase() === name.toLowerCase() : base === name
 }
 
 /** Git branch names: no leading `-`, no spaces, no control chars. */
@@ -1047,6 +1133,27 @@ function isValidBranchName(name: string): boolean {
  *  same metacharacters), minus `HEAD` itself. */
 function isValidTagName(name: string): boolean {
   return isValidBranchName(name) && name !== 'HEAD'
+}
+
+/**
+ * A remote name or URL reaches git as a positional argument. Reject anything
+ * git could parse as an option (leading `-`) and anything containing
+ * whitespace/control characters; URL remotes stay allowed.
+ */
+function isSafeRemoteName(name: string): boolean {
+  return name !== '' && !name.startsWith('-') && !/[\s\u0000-\u001f\u007f]/.test(name)
+}
+
+/**
+ * Revision expression for a tag target: hashes, branches/tags and simple
+ * ancestry operators (`HEAD~1`). Never an option, a range or a reflog lookup.
+ */
+function isValidTagRef(ref: string): boolean {
+  return ref !== ''
+    && !ref.startsWith('-')
+    && !/[\s\u0000-\u001f\u007f]/.test(ref)
+    && !ref.includes('..')
+    && !ref.includes('@{')
 }
 
 /** Branch names that must never be deletable (main/master). */

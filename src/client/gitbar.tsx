@@ -26,7 +26,7 @@ import type { SessionSnapshot } from '@deepseek-ai/dsh-api-session-controller/cl
 import type { SessionId } from '@deepseek-ai/dsh-session/types'
 import type { PropsRuntime } from '@deepseek-ai/dsh-client-ui-slots'
 import type { SettingsClient } from './index.tsx'
-import { requestJson } from './transport.ts'
+import { RouteError, requestJson } from './transport.ts'
 import { layoutDiffRows, visibleDiffRange } from './diffwindow.ts'
 import { GRAPH_LANE_W, GRAPH_ROW_H, layoutCommitGraph } from './graphlayout.ts'
 import type { GraphRow } from './graphlayout.ts'
@@ -298,11 +298,13 @@ function apiPost<T>(path: string, payload: unknown): Promise<T> {
 }
 
 /**
- * Where git ops resolve their working directory: a real session id, or a
- * workspace title for the hero/new-session screen (which has no materialized
- * session yet — the server resolves the picked workspace's path instead).
+ * Where git ops resolve their working directory: a real session id, or the
+ * stable workspace id for the hero/new-session screen (which has no
+ * materialized session yet — the server resolves that workspace's path
+ * instead). `ws` is the legacy workspace-title fallback for callers that only
+ * know the display name.
  */
-export interface GitTarget { session?: string; ws?: string }
+export interface GitTarget { session?: string; ws?: string; wsId?: string }
 
 /**
  * Subscribe to just `gitBarEnabled`. Subscribing to the whole settings snapshot
@@ -317,6 +319,7 @@ function useGitBarEnabled(controller: SettingsClient): boolean {
 
 function targetQuery(t: GitTarget): string {
   if (t.session !== undefined) return `session=${encodeURIComponent(t.session)}`
+  if (t.wsId !== undefined) return `wsId=${encodeURIComponent(t.wsId)}`
   if (t.ws !== undefined) return `ws=${encodeURIComponent(t.ws)}`
   return ''
 }
@@ -877,7 +880,7 @@ try { window.localStorage.removeItem('dsh-ui-tweaks.git.snapshots.v1') } catch {
  * a warm cache and paints the branch instantly.
  */
 export function warmGitStatus(target: GitTarget): void {
-  const key = target.session ?? target.ws ?? ''
+  const key = target.session ?? target.wsId ?? target.ws ?? ''
   if (key === '' || snapshotCache.has(key)) return
   const poller = pollerFor(key)
   // An unresolved answer (host still starting up) must not poison the cache
@@ -918,6 +921,8 @@ interface GitStatusPoller {
   attempt: number
   /** Whether a resolved snapshot is available (cache or fetched) — drives the cold-start chase. */
   haveGood: boolean
+  /** Permanent target failure (unknown workspace id): no timer may retry it. */
+  terminal: boolean
   inflight: Promise<boolean> | undefined
   target: GitTarget | undefined
 }
@@ -933,6 +938,7 @@ function pollerFor(key: string): GitStatusPoller {
       retryTimer: undefined,
       attempt: 0,
       haveGood: snapshotCache.has(key),
+      terminal: false,
       inflight: undefined,
       target: undefined,
     }
@@ -959,15 +965,28 @@ function fetchGitStatus(key: string, target: GitTarget, poller: GitStatusPoller)
       const next = await apiGet<GitSnapshot>(`${GIT_ROUTE}/status?${targetQuery(target)}`)
       if (next.unresolved === true) {
         // Transient (host still starting): never cache, never regress a good snapshot.
+        poller.terminal = false
         if (!poller.haveGood) publishStatus(poller, null)
         return false
       }
       poller.haveGood = true
+      poller.terminal = false
       poller.attempt = 0
       rememberSnapshot(key, next)
       publishStatus(poller, next)
       return true
-    } catch {
+    } catch (error) {
+      if (error instanceof RouteError && error.status === 404 && error.code === 'workspace-not-found') {
+        // An unknown stable workspace id will never resolve. Forget the stale
+        // snapshot, stop timers, and let the next explicit refresh try once more.
+        poller.terminal = true
+        poller.haveGood = false
+        poller.attempt = 0
+        snapshotCache.delete(key)
+        stopStatusPolling(poller)
+        publishStatus(poller, null)
+        return true
+      }
       // Transport/transient git failure: keep the old snapshot for a while.
       return poller.haveGood
     }
@@ -980,7 +999,7 @@ function fetchGitStatus(key: string, target: GitTarget, poller: GitStatusPoller)
 
 /** Cold-start chase: short backoff instead of idling a whole poll period. */
 function scheduleStatusRetry(key: string, poller: GitStatusPoller): void {
-  if (poller.listeners.size === 0 || poller.haveGood || poller.attempt >= FAST_RETRY_MAX) return
+  if (poller.listeners.size === 0 || poller.haveGood || poller.terminal || poller.attempt >= FAST_RETRY_MAX) return
   const delay = RETRY_DELAYS_MS[Math.min(poller.attempt, RETRY_DELAYS_MS.length - 1)] ?? 3200
   poller.attempt += 1
   poller.retryTimer = window.setTimeout(() => {
@@ -999,7 +1018,7 @@ function startStatusPolling(key: string, target: GitTarget, poller: GitStatusPol
     if (!settled) scheduleStatusRetry(key, poller)
   })
   poller.timer = window.setInterval(() => {
-    if (document.visibilityState === 'visible') void fetchGitStatus(key, poller.target ?? target, poller)
+    if (!poller.terminal && document.visibilityState === 'visible') void fetchGitStatus(key, poller.target ?? target, poller)
   }, POLL_MS)
 }
 
@@ -1027,7 +1046,7 @@ function subscribeGitStatus(key: string, target: GitTarget, listener: GitStatusL
 
 /** Load the git snapshot on session change, then poll; returns [snapshot, refresh]. */
 function useGitStatus(enabled: boolean, target: GitTarget): [GitSnapshot | null, () => Promise<void>] {
-  const key = target.session ?? target.ws ?? ''
+  const key = target.session ?? target.wsId ?? target.ws ?? ''
   // Lazy initializer: a freshly mounted panel is warm on its very first render.
   const [snapshot, setSnapshot] = useState<GitSnapshot | null>(() => snapshotCache.get(key) ?? null)
 
@@ -1047,7 +1066,7 @@ function useGitStatus(enabled: boolean, target: GitTarget): [GitSnapshot | null,
     const poller = statusPollers.get(key)
     if (poller === undefined) return
     await fetchGitStatus(key, poller.target ?? target, poller)
-  }, [key, target.session, target.ws])
+  }, [key, target.session, target.wsId, target.ws])
 
   return [snapshot, refresh]
 }
@@ -2275,8 +2294,9 @@ export function DiffTabTitle({ sessionId, controller, t }: {
 // Session id and the Workspace snapshot, so the git target resolves from data
 // rather than by scraping the workspace chip out of the DOM, and the chip is an
 // ordinary flex sibling instead of a body-mounted React root pinned to a
-// measured rectangle. Git ops still resolve through the workspace title (`ws`
-// target); when that workspace is not a repository the chip renders nothing.
+// measured rectangle. Git ops resolve through the workspace's stable id
+// (`wsId` target, which survives duplicate titles); when that workspace is not
+// a repository the chip renders nothing.
 // ---------------------------------------------------------------------------
 
 /** Slot props: the hero row's standard share + the injected settings store + locale. */
@@ -2291,8 +2311,8 @@ export function HeroBranchChipEntry({ sessionId, controller, t, useWorkspaces }:
   const enabled = useGitBarEnabled(controller)
   // The hero row is the New Session surface, so the Session is blank and the
   // only usable target is the Workspace it will run in.
-  const wsName = useWorkspaces(state => state.items.find(workspace => workspace.sessionIds.includes(sessionId))?.title ?? '')
-  const [snapshot, refresh] = useGitStatus(enabled, { ws: wsName })
+  const wsId = useWorkspaces(state => state.items.find(workspace => workspace.sessionIds.includes(sessionId))?.workspaceId ?? '')
+  const [snapshot, refresh] = useGitStatus(enabled, { wsId })
   const [branchOpen, setBranchOpen] = useState(false)
   const [branches, setBranches] = useState<GitBranches | null>(null)
   const [confirmDelete, setConfirmDelete] = useState<string | null>(null)
@@ -2323,7 +2343,7 @@ export function HeroBranchChipEntry({ sessionId, controller, t, useWorkspaces }:
   }
 
   const loadBranches = (): void => {
-    void apiGet<GitBranches>(`${GIT_ROUTE}/branches?${targetQuery({ ws: wsName })}`)
+    void apiGet<GitBranches>(`${GIT_ROUTE}/branches?${targetQuery({ wsId })}`)
       .then(setBranches)
       .catch(cause => { showNotice('err', cause instanceof Error ? cause.message : String(cause)) })
   }
@@ -2331,7 +2351,7 @@ export function HeroBranchChipEntry({ sessionId, controller, t, useWorkspaces }:
   const pickBranch = (name: string): void => {
     if (name === branches?.current) return
     void run('checkout', async () => {
-      await apiPost(`${GIT_ROUTE}/checkout`, { ws: wsName, branch: name })
+      await apiPost(`${GIT_ROUTE}/checkout`, { wsId, branch: name })
       setBranchOpen(false)
       await refresh()
       loadBranches()
@@ -2343,7 +2363,7 @@ export function HeroBranchChipEntry({ sessionId, controller, t, useWorkspaces }:
   const pullBranch = (): void => {
     const target = snapshot?.upstream ?? snapshot?.branch ?? ''
     void run('pull', async () => {
-      await apiPost(`${GIT_ROUTE}/pull`, { ws: wsName })
+      await apiPost(`${GIT_ROUTE}/pull`, { wsId })
       setBranchOpen(false)
       await refresh()
       showNotice('ok', `⬇ ${target}`)
@@ -2354,7 +2374,7 @@ export function HeroBranchChipEntry({ sessionId, controller, t, useWorkspaces }:
     if (confirmDelete === name) {
       setConfirmDelete(null)
       void run('branch-delete', async () => {
-        await apiPost(`${GIT_ROUTE}/branch-delete`, { ws: wsName, name })
+        await apiPost(`${GIT_ROUTE}/branch-delete`, { wsId, name })
         loadBranches()
         showNotice('ok', `🗑 ${name}`)
       })
@@ -2368,7 +2388,7 @@ export function HeroBranchChipEntry({ sessionId, controller, t, useWorkspaces }:
     if (confirmDelete === name) {
       setConfirmDelete(null)
       void run('remote-delete', async () => {
-        await apiPost(`${GIT_ROUTE}/remote-delete`, { ws: wsName, name })
+        await apiPost(`${GIT_ROUTE}/remote-delete`, { wsId, name })
         loadBranches()
         showNotice('ok', `🗑 ${name}`)
       })
@@ -2390,7 +2410,7 @@ export function HeroBranchChipEntry({ sessionId, controller, t, useWorkspaces }:
     const to = renameName.trim()
     if (to === '' || to === from) { setRenameTarget(null); return }
     void run('branch-rename', async () => {
-      await apiPost(`${GIT_ROUTE}/branch-rename`, { ws: wsName, name: from, newName: to })
+      await apiPost(`${GIT_ROUTE}/branch-rename`, { wsId, name: from, newName: to })
       setRenameTarget(null)
       loadBranches()
       await refresh()

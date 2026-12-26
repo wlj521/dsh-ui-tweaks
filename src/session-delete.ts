@@ -12,17 +12,25 @@
  *   awaited first, so most sessions stay deletable);
  * - detaches the session from the in-memory SessionStore FIRST, so its flush
  *   cannot recreate the log that is about to be removed;
- * - locates and removes the exact per-session log directory through the
- *   persistence backend's own locator (`findLog` / `stat`);
- * - calls the public `WorkspaceEntity.detachSession` for every workspace,
- *   removes the id from the durable archive set (syncing the registry's
- *   in-memory cache), and forgets it in the registry's header index;
- * - best-effort-clears the session projection cache.
+ * - locates and validates the exact per-session log directory through the
+ *   persistence backend's own locator (`findLog` / `stat`), then atomically
+ *   quarantines it under a hidden sibling name in the same parent directory;
+ * - removes the id from the durable archive set (syncing the registry's
+ *   in-memory cache), calls the public `WorkspaceEntity.detachSession` for
+ *   every workspace whose durable account names it, and finally forgets it in
+ *   the registry's header/path index;
+ * - if any metadata step fails, renames the quarantined log back and
+ *   best-effort restores the archive set, workspace membership/order and
+ *   header indexes (the earlier in-memory detach is not reversed; a reload or
+ *   restart recovers the session from the restored durable state);
+ * - only after metadata is consistent best-effort-clears the projection cache
+ *   and removes the quarantine directory (a failure leaves a reported orphan
+ *   or cache row instead of aborting the completed delete).
  * @module dsh-ui-tweaks/session-delete
  */
 
-import { rm } from 'node:fs/promises'
-import { basename, dirname, resolve } from 'node:path'
+import { rename, rm } from 'node:fs/promises'
+import { basename, dirname, join, resolve } from 'node:path'
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import type { Context } from '@deepseek-ai/cordis'
 // Type-only imports activate the webServer / storageDomain Context declarations.
@@ -56,16 +64,25 @@ interface SessionDeleteRequest {
   sessionId: string
 }
 
+/** Public entity face used for membership checks and best-effort rollback. */
+interface WorkspaceLike {
+  readonly id?: string
+  /** Indexed membership: filtered by the registry's live header index. */
+  readonly sessionIds: readonly string[]
+  /** Durable membership check, including ids currently missing a header. */
+  accounts?(sessionId: string): boolean
+  attachSession?(sessionId: string): Promise<void>
+  insertSessionBefore?(sessionId: string, beforeSessionId?: string): Promise<void>
+  detachSession(sessionId: string): Promise<void>
+}
+
 /** Structural face of the workspace registry this backend needs. The registry
  * caches the domain global in `state` (a private field — the cast is
  * deliberate, see {@link SessionDeleteBackend.removeFromArchiveSet}); the
  * entities expose the public {@link WorkspaceEntity} API. */
 interface WorkspaceRegistryLike {
   readonly archivedSessionIds: readonly string[]
-  readonly list: () => ReadonlyArray<{
-    readonly sessionIds: readonly string[]
-    detachSession(sessionId: string): Promise<void>
-  }>
+  readonly list: () => ReadonlyArray<WorkspaceLike>
   state: unknown
   /** Private in-memory header index; cleaned so deleted sessions vanish without a restart. */
   headers?: Map<string, unknown>
@@ -126,21 +143,47 @@ export class SessionDeleteBackend {
     return this.ctx.get('storageDomain') as unknown as StorageDomainLike | undefined
   }
 
-  /** Remove one id from the durable archive set, syncing the registry's
-   * in-memory cache in the same write so its next mutation cannot resurrect it. */
-  private async removeFromArchiveSet(sessionId: string): Promise<void> {
+  /**
+   * Remove one id from the durable archive set, syncing the registry's
+   * in-memory cache in the same write so its next mutation cannot resurrect it.
+   * Returns an undo handle when a write happened, so a later metadata failure
+   * can put both the durable value and the cached registry state back.
+   */
+  private async removeFromArchiveSet(sessionId: string): Promise<(() => Promise<void>) | undefined> {
     const registry = this.registry()
-    if (registry === undefined || !registry.archivedSessionIds.includes(sessionId)) return
+    if (registry === undefined || !registry.archivedSessionIds.includes(sessionId)) return undefined
     const global = this.storageDomain()?.get('workspace')?.global
     if (global === undefined) throw new RouteFailure('workspace storage domain is unavailable', 503, 'storage-unavailable')
     const state = workspaceDomainState.parse(global.get())
+    // The schema stores branded SessionIds; the route receives a plain string.
+    const archivedId = sessionId as (typeof state.archivedSessionIds)[number]
+    const previousIndex = state.archivedSessionIds.indexOf(archivedId)
     const next = {
       ...state,
-      archivedSessionIds: state.archivedSessionIds.filter(id => id !== sessionId),
+      archivedSessionIds: state.archivedSessionIds.filter(id => id !== archivedId),
     }
-    if (next.archivedSessionIds.length === state.archivedSessionIds.length) return
+    if (next.archivedSessionIds.length === state.archivedSessionIds.length) return undefined
     await global.set(next)
     registry.state = next
+    return async () => {
+      // Merge into the current state rather than overwriting a whole snapshot:
+      // unrelated archive changes committed while this delete was in flight
+      // must survive its rollback. Only this session id is put back.
+      const latestGlobal = this.storageDomain()?.get('workspace')?.global
+      if (latestGlobal === undefined) {
+        throw new RouteFailure('workspace storage domain is unavailable', 503, 'storage-unavailable')
+      }
+      const current = workspaceDomainState.parse(latestGlobal.get())
+      if (current.archivedSessionIds.includes(archivedId)) {
+        registry.state = current
+        return
+      }
+      const archivedSessionIds = [...current.archivedSessionIds]
+      archivedSessionIds.splice(Math.min(previousIndex, archivedSessionIds.length), 0, archivedId)
+      const restored = { ...current, archivedSessionIds }
+      await latestGlobal.set(restored)
+      registry.state = restored
+    }
   }
 
   /** Permanently delete one session: log, accounting, archive set, and caches. */
@@ -175,29 +218,171 @@ export class SessionDeleteBackend {
     //    `host/session-removed` and the browser forgets the session. The
     //    agent's own lifecycle stays registered until process end — it is
     //    idle, unreachable, and cleared by the next restart.
+    //    This in-memory detach is not reversed if a later step fails; rollback
+    //    restores the durable log and metadata, so a reload/restart recovers it.
     const sessions = this.ctx.get('sessions') as unknown as { store?: Map<string, { detach?(): void }> } | undefined
     sessions?.store?.get(sessionId)?.detach?.()
 
-    // 2. Remove the durable session log (its parent directory) from disk.
-    //    `logDir` is the validated per-session directory — never a shared root.
-    if (logDir !== undefined) await rm(logDir, { recursive: true, force: false })
+    // 2. Quarantine the durable session directory with an atomic rename inside
+    //    the same parent. Until this succeeds nothing on disk has changed; if
+    //    a metadata step below fails the rename is rolled back, so the log is
+    //    never deleted while accounting still points at it.
+    const quarantine = logDir === undefined
+      ? undefined
+      : join(dirname(logDir), `.${basename(logDir)}.deleting-${process.pid}-${Date.now().toString(36)}`)
+    if (logDir !== undefined && quarantine !== undefined) await rename(logDir, quarantine)
 
-    // 3. Detach from every workspace's accounting (public entity API), then
-    //    remove from the archive set, then forget it in the registry's
-    //    in-memory header index so membership checks drop it without restart.
     const registry = this.registry()
-    if (registry !== undefined) {
-      for (const workspace of registry.list()) {
-        if (workspace.sessionIds.includes(sessionId)) await workspace.detachSession(sessionId)
-      }
-      await this.removeFromArchiveSet(sessionId)
-      registry.headers?.delete(sessionId)
-      registry.sessionPaths?.delete(sessionId)
+    const headers = registry?.headers
+    const sessionPaths = registry?.sessionPaths
+    // Snapshot the private header index so a later failure can restore the
+    // host's live membership view along with the durable log.
+    const hadHeader = headers?.has(sessionId) === true
+    const previousHeader = headers?.get(sessionId)
+    const hadSessionPath = sessionPaths?.has(sessionId) === true
+    const previousSessionPath = sessionPaths?.get(sessionId)
+
+    const attempted: Array<{
+      readonly workspace: WorkspaceLike
+      readonly originalIndex: number
+      readonly nextId: string | undefined
+    }> = []
+    let undoArchive: (() => Promise<void>) | undefined
+
+    const warnRollback = (message: string, error: unknown): void => {
+      this.ctx.logger.warn(`dsh-ui-tweaks session delete rollback: ${message}: %s`, messageOf(error))
     }
 
-    // 4. Best-effort: drop the session's projection-cache checkpoint.
-    const table = this.storageDomain()?.get('session_projcache')?.table?.('sessions')
-    if (table?.delete !== undefined) await table.delete(sessionId)
+    /**
+     * Best-effort undo of committed metadata, in reverse order of mutation:
+     * header indexes, archive set, then workspace membership and order. Every
+     * step is isolated so one failed undo does not skip the remaining steps or
+     * replace the original delete error.
+     */
+    const rollbackMetadata = async (): Promise<void> => {
+      try {
+        if (headers !== undefined) {
+          if (hadHeader) headers.set(sessionId, previousHeader)
+          else headers.delete(sessionId)
+        }
+        if (sessionPaths !== undefined) {
+          if (hadSessionPath) sessionPaths.set(sessionId, previousSessionPath)
+          else sessionPaths.delete(sessionId)
+        }
+      } catch (error) {
+        warnRollback('could not restore the session index', error)
+      }
+      if (undoArchive !== undefined) {
+        try {
+          await undoArchive()
+        } catch (error) {
+          warnRollback('could not restore the archive set', error)
+        }
+      }
+      // attachSession prepends new entries; restore the previous position when
+      // it was visible and the entity offers the ordering API.
+      for (const item of [...attempted].reverse()) {
+        const workspace = item.workspace
+        if (typeof workspace.attachSession !== 'function') {
+          this.ctx.logger.warn(
+            'dsh-ui-tweaks session delete rollback: workspace %s has no attachSession; session %s must be reattached manually',
+            workspace.id ?? '?',
+            sessionId,
+          )
+          continue
+        }
+        try {
+          await workspace.attachSession(sessionId)
+        } catch (error) {
+          warnRollback(`could not reattach the session to workspace ${workspace.id ?? '?'}`, error)
+          continue
+        }
+        if (item.originalIndex > 0 && typeof workspace.insertSessionBefore === 'function') {
+          try {
+            await workspace.insertSessionBefore(sessionId, item.nextId)
+          } catch (error) {
+            warnRollback(`could not restore the session position in workspace ${workspace.id ?? '?'}`, error)
+          }
+        }
+      }
+    }
+
+    try {
+      if (registry !== undefined) {
+        // Remove from the archive set first so a failure here leaves workspace
+        // membership untouched; its write is still undone if a later step fails.
+        undoArchive = await this.removeFromArchiveSet(sessionId)
+
+        // 3. Detach from every workspace whose durable account names the
+        //    session. `sessionIds` is filtered by the live header index, so
+        //    prefer `accounts()` when the entity exposes it.
+        const workspaces: ReadonlyArray<WorkspaceLike> = registry.list()
+        for (const workspace of workspaces) {
+          const accounted = typeof workspace.accounts === 'function'
+            ? workspace.accounts(sessionId)
+            : workspace.sessionIds.includes(sessionId)
+          if (!accounted) continue
+          const sessionIds = workspace.sessionIds
+          const originalIndex = sessionIds.indexOf(sessionId)
+          attempted.push({
+            workspace,
+            originalIndex,
+            nextId: originalIndex >= 0 ? sessionIds[originalIndex + 1] : undefined,
+          })
+          await workspace.detachSession(sessionId)
+        }
+
+        // 4. Forget the session in the registry's in-memory header/path index
+        //    as the last metadata step (these Map deletes are synchronous, so
+        //    no further fallible metadata operation follows them).
+        if (headers !== undefined) headers.delete(sessionId)
+        if (sessionPaths !== undefined) sessionPaths.delete(sessionId)
+      }
+    } catch (error) {
+      // Put the durable log back first; reattaching may need its header.
+      if (logDir !== undefined && quarantine !== undefined) {
+        await rename(quarantine, logDir).catch((rollbackError: unknown) => {
+          this.ctx.logger.warn(
+            'dsh-ui-tweaks session delete rollback failed: the log remains quarantined at %s (%s)',
+            quarantine,
+            messageOf(rollbackError),
+          )
+        })
+      }
+      await rollbackMetadata()
+      throw error
+    }
+
+    // 5. Metadata is committed. Clearing the projection-cache checkpoint is
+    //    best-effort: a cache failure must neither abort the delete nor try to
+    //    undo accounting that is already gone.
+    try {
+      const table = this.storageDomain()?.get('session_projcache')?.table?.('sessions')
+      if (table?.delete !== undefined) await table.delete(sessionId)
+    } catch (error) {
+      this.ctx.logger.warn(
+        'dsh-ui-tweaks session delete could not clear the projection cache: %s',
+        messageOf(error),
+      )
+    }
+
+    // 6. Drop the quarantined directory. A failure here leaves only an orphaned
+    //    copy (no session is attached or listed), which is reported with its
+    //    path instead of failing the whole delete. A missing directory already
+    //    means the requested end state holds.
+    if (quarantine !== undefined) {
+      try {
+        await rm(quarantine, { recursive: true, force: false })
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code !== 'ENOENT') {
+          this.ctx.logger.warn(
+            'dsh-ui-tweaks session delete left an orphaned log directory at %s: %s',
+            quarantine,
+            messageOf(error),
+          )
+        }
+      }
+    }
   }
 
   /**

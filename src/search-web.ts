@@ -15,7 +15,7 @@
  * @module dsh-ui-tweaks/search-web
  */
 
-import { mkdir, readFile } from 'node:fs/promises'
+import { mkdir, readFile, stat } from 'node:fs/promises'
 import { homedir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -24,7 +24,7 @@ import type { IncomingMessage, ServerResponse } from 'node:http'
 import type { Context } from '@deepseek-ai/cordis'
 // Type-only import activates the webServer Context declaration.
 import type {} from '@deepseek-ai/dsh-host-webserver'
-import { createSearchProvider, ENGINE_ORDER, SEARCH_PROVIDER_ID, type SearchEngineId } from './search.ts'
+import { ENGINE_ORDER, SEARCH_PROVIDER_ID, searchWithEngine, type SearchEngineId } from './search.ts'
 import { isRecord, json, messageOf, readJson, requestError, requestFailure, sameOriginPost } from './web.ts'
 import { loadPatchDocument, withFileLock, writeFileAtomic } from './patch-file.ts'
 
@@ -55,7 +55,7 @@ type SearchRequest =
   | { action: 'save-key'; engine: EngineKey; value: string }
   | { action: 'clear-key'; engine: EngineKey }
   | { action: 'reveal-key'; engine: EngineKey }
-  | { action: 'test'; engine: string }
+  | { action: 'test'; engine: SearchEngineId }
   | { action: 'sync-patch'; enabled: boolean }
 
 /** The credentials center schema: secrets live under `refs.<ENV_NAME>`. */
@@ -105,7 +105,15 @@ async function updateCredentials(mutate: (doc: Document) => boolean | void): Pro
   await withFileLock(target, async () => {
     const doc = await readCredentials()
     if (mutate(doc) === false) return
-    await writeFileAtomic(target, doc.toString({ lineWidth: 0 }))
+    // Replacing the file must not widen its permissions: keep the existing
+    // mode (a credentials file is usually 0600) and default new files to 0600.
+    let mode = 0o600
+    try {
+      mode = (await stat(target)).mode & 0o777
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error
+    }
+    await writeFileAtomic(target, doc.toString({ lineWidth: 0 }), { mode })
   })
 }
 
@@ -307,8 +315,13 @@ export class SearchBackend {
     return value
   }
 
-  /** Live end-to-end engine test: one real search through the provider. */
-  private async testEngine(engine: string): Promise<void> {
+  /**
+   * Live end-to-end test of exactly the selected engine. Runs the single
+   * engine call with no fallback chain, so an invalid key or broken engine
+   * reports its own failure instead of being masked by another engine
+   * succeeding (the provider used to silently fall back during a test).
+   */
+  async testEngine(engine: SearchEngineId): Promise<void> {
     const row = this.ctx.settings.describe().find(candidate => candidate.ns === 'ui-tweaks')
     const value = row?.value as { bingMarket?: unknown } | undefined
     const credentials = (this.ctx as Context & { get?(name: string): unknown }).get?.('credentials') as
@@ -325,15 +338,11 @@ export class SearchBackend {
       }
       return process.env[envName]
     }
-    const provider = createSearchProvider({
-      readConfig: () => ({
-        searchEnabled: true,
-        searchEngine: engine as SearchEngineId,
-        bingMarket: typeof value?.bingMarket === 'string' ? value.bingMarket : undefined,
-      }),
+    const result = await searchWithEngine(engine, 'DeepSeek Harness', 1, {
+      bingMarket: typeof value?.bingMarket === 'string' ? value.bingMarket : undefined,
       resolveApiKey,
     })
-    await provider.search({ query: 'DeepSeek Harness', maxResults: 1 })
+    if (result.sources.length === 0) throw new Error(`engine "${engine}" returned no results`)
   }
 
   /** Handle the exact search-key route. */
@@ -401,7 +410,7 @@ function parseRequest(value: unknown): SearchRequest {
     return { action: 'reveal-key', engine: engine as EngineKey }
   }
   if (value.action === 'test') {
-    return { action: 'test', engine }
+    return { action: 'test', engine: engine as SearchEngineId }
   }
   if (value.action === 'save-key') {
     if (typeof value.value !== 'string') throw new TypeError('value must be a string')

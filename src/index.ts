@@ -23,6 +23,7 @@ import {
 } from './config.ts'
 import { installTurnOutcomeProjection } from './turn-outcome.ts'
 import { installNextStepsTool } from './next-steps-tool.ts'
+import { isPluginRetiring, runAfterFiberActive } from './lifecycle.ts'
 import { UITweaksWebBackend, installUITweaksWeb } from './web.ts'
 import { GitBackend } from './git.ts'
 import { installGitWeb } from './git-web.ts'
@@ -77,6 +78,17 @@ export function apply(ctx: Context): void {
   // never live in the settings document).
   const searchBackend = new SearchBackend(ctx)
   installSearchWeb(ctx, searchBackend)
+  // The search takeover writes `searchProvider: dsh-ui-tweaks` into the shared
+  // profile patch. Disabling or removing this plugin must release that
+  // override, or the built-in web_search keeps pointing at an unregistered
+  // provider. Only a retiring plugin does this: a hot reload or dependency
+  // restart keeps the override so the write cannot re-trigger itself.
+  ctx.effect(() => () => {
+    if (!isPluginRetiring(ctx)) return undefined
+    return searchBackend.syncSearchPatch(false).catch((error: unknown) => {
+      ctx.logger.warn('[dsh-ui-tweaks] search provider patch cleanup failed: %s', error instanceof Error ? error.message : String(error))
+    })
+  }, 'dsh-ui-tweaks: release search provider patch')
 
   // Free web search: registering a provider into the web seam makes the
   // harness's built-in `web_search` tool use it. The preferred engine and
@@ -130,7 +142,7 @@ export function apply(ctx: Context): void {
     // back over the user's enabled patch entry on every boot. Takeover only
     // happens while the feature is enabled; runtime availability still
     // re-reads the setting live, so turning it off always wins.
-    void ctx.fiber.await().then(() => {
+    webCtx.effect(() => runAfterFiberActive(ctx, () => {
       if (searchEnabledNow() && !seam.searchProviderId) {
         seam.searchProviderId = provider.id
       }
@@ -138,9 +150,9 @@ export function apply(ctx: Context): void {
       // web_search is activated / restored even if the setting was changed
       // by hand between restarts.
       return searchBackend.syncSearchPatch(searchEnabledNow())
-    }).catch((error: unknown) => {
+    }, (error: unknown) => {
       ctx.logger.warn('[dsh-ui-tweaks] search patch sync failed: %s', error instanceof Error ? error.message : String(error))
-    })
+    }), 'dsh-ui-tweaks: search startup reconcile')
   })
 
   ctx.logger.info('[dsh-ui-tweaks] settings schema exported and Web routes mounted')
