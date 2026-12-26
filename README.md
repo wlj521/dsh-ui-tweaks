@@ -2,7 +2,7 @@
 
 [English](https://github.com/wlj521/dsh-ui-tweaks/blob/main/README.en.md) | **中文**
 
-> **版本**：当前 **v0.31.0**，要求 **DSH v0.4.0-alpha.1**（`engines.dsh: ^0.4.0-alpha.1`）。宿主 `@deepseek-ai/dsh-*` peer 依赖统一为 `^0.4.0-alpha.1`；`@deepseek-ai/cordis` 为 `^4.2.2-alpha.3`，`@deepseek-ai/schemastery` 为 `^3.20.2-alpha.3`，React / React DOM peer 为 `^19.3.1`；运行时依赖为 `yaml 2.9.0`（开发依赖同样对齐到上述 DSH / cordis / schemastery 版本）。v0.31.0 起不再兼容 DSH 0.3.x——旧宿主请继续用 v0.30.0（支持 DSH 0.3.0-rc.4），还留在 0.2.x 的环境请继续用 v0.25.x。
+> **版本**：当前 **v0.32.0**，要求 **DSH v0.4.0-alpha.1**（`engines.dsh: ^0.4.0-alpha.1`）。宿主 `@deepseek-ai/dsh-*` peer 依赖统一为 `^0.4.0-alpha.1`；`@deepseek-ai/cordis` 为 `^4.2.2-alpha.3`，`@deepseek-ai/schemastery` 为 `^3.20.2-alpha.3`，React / React DOM peer 为 `^19.3.1`；运行时依赖为 `yaml 2.9.0`（开发依赖同样对齐到上述 DSH / cordis / schemastery 版本）。v0.31.0 起不再兼容 DSH 0.3.x——旧宿主请继续用 v0.30.0（支持 DSH 0.3.0-rc.4），还留在 0.2.x 的环境请继续用 v0.25.x。
 
 [DeepSeek Harness](https://deepseek-harness.github.io/deepseek-harness/)（DSH）插件：在设置面板里实时调整对话界面——**主题皮肤**（默认 / 柔光 · 8 色可选）、**消息流任务卡片**、**GitBar**（会话头部的分支胶囊 + 右侧边栏里的代码差异标签页）、**缓存命中率两位小数**，以及三个可开关的独立模块：**删除会话**、**网络搜索**、**任务提醒**，外加 **`/init` 斜杠命令**。
 
@@ -110,8 +110,8 @@ npx -y @deepseek-ai/dsh plugin --profile desktop add github:wlj521/dsh-ui-tweaks
 `add` 后面的包说明会**原样转发给 pnpm**，因此可以指定版本——npm 包用 `@版本号`，GitHub 源码用 `#tag`：
 
 ```bash
-npx -y @deepseek-ai/dsh plugin --profile desktop add dsh-ui-tweaks@0.31.0                    # 锁定 npm 版本
-npx -y @deepseek-ai/dsh plugin --profile desktop add github:wlj521/dsh-ui-tweaks#v0.31.0     # 锁定 git tag
+npx -y @deepseek-ai/dsh plugin --profile desktop add dsh-ui-tweaks@0.32.0                    # 锁定 npm 版本
+npx -y @deepseek-ai/dsh plugin --profile desktop add github:wlj521/dsh-ui-tweaks#v0.32.0     # 锁定 git tag
 ```
 
 ### 方式三：本地目录（在桌面端点选，无需命令行）

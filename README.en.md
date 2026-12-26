@@ -2,7 +2,7 @@
 
 **English** | [中文](https://github.com/wlj521/dsh-ui-tweaks/blob/main/README.md)
 
-> **Version**: **v0.31.0**, requires **DSH v0.4.0-alpha.1** (`engines.dsh: ^0.4.0-alpha.1`). Host `@deepseek-ai/dsh-*` peer dependencies are `^0.4.0-alpha.1`, with `@deepseek-ai/cordis ^4.2.2-alpha.3`, `@deepseek-ai/schemastery ^3.20.2-alpha.3`, React / React DOM peers `^19.3.1`, and a single runtime dependency on `yaml 2.9.0` (dev dependencies are aligned to the same DSH / cordis / schemastery versions). v0.31.0 no longer supports DSH 0.3.x — stay on v0.30.0 (DSH 0.3.0-rc.4) for older hosts, or v0.25.x for DSH 0.2.x.
+> **Version**: **v0.32.0**, requires **DSH v0.4.0-alpha.1** (`engines.dsh: ^0.4.0-alpha.1`). Host `@deepseek-ai/dsh-*` peer dependencies are `^0.4.0-alpha.1`, with `@deepseek-ai/cordis ^4.2.2-alpha.3`, `@deepseek-ai/schemastery ^3.20.2-alpha.3`, React / React DOM peers `^19.3.1`, and a single runtime dependency on `yaml 2.9.0` (dev dependencies are aligned to the same DSH / cordis / schemastery versions). v0.31.0 no longer supports DSH 0.3.x — stay on v0.30.0 (DSH 0.3.0-rc.4) for older hosts, or v0.25.x for DSH 0.2.x.
 
 A [DeepSeek Harness](https://deepseek-harness.github.io/deepseek-harness/) (DSH) plugin that live-tunes the conversation UI from the Settings panel: **theme skins** (default / Soft glow with 8 colours), **message-flow task cards**, **GitBar** (branch chip in the session header plus a code-diff tab in the right sidebar), a **two-decimal cache-hit figure**, and three independently toggleable modules — **Delete session**, **Web search**, **Task alerts** — plus the **`/init`** slash command.
 
@@ -108,8 +108,8 @@ npx -y @deepseek-ai/dsh plugin --profile desktop add github:wlj521/dsh-ui-tweaks
 The package spec after `add` is forwarded to pnpm verbatim, so versions can be pinned — `@version` for the npm package, `#tag` for the GitHub source:
 
 ```bash
-npx -y @deepseek-ai/dsh plugin --profile desktop add dsh-ui-tweaks@0.31.0                    # pin the npm version
-npx -y @deepseek-ai/dsh plugin --profile desktop add github:wlj521/dsh-ui-tweaks#v0.31.0     # pin a git tag
+npx -y @deepseek-ai/dsh plugin --profile desktop add dsh-ui-tweaks@0.32.0                    # pin the npm version
+npx -y @deepseek-ai/dsh plugin --profile desktop add github:wlj521/dsh-ui-tweaks#v0.32.0     # pin a git tag
 ```
 
 ### Path three: a local directory (picked in the desktop app, no CLI)
